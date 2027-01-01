@@ -79,7 +79,7 @@
     <string name="mask_temporal_note">Experimental reconstruction uses the previous frame and an estimated scene shift. It is available only when processing an existing video; live recording falls back to safe edge fill.</string>
     <string name="profile_layout_note">Saving creates a layout variant for the current resolution and orientation. Rotate the phone and save again to create a separate layout for the other orientation.</string>
     <string name="process_audio_preserved">The original audio track was preserved without re-encoding.</string>
-    <string name="process_audio_unavailable">The source has no audio track, or its format is not supported by this device's MP4 muxer.</string>
+    <string name="process_audio_unavailable">The source has no audio track, or its format is not supported by this device MP4 muxer.</string>
     <string name="process_compare_title">Original vs. cleaned video</string>
     <string name="process_compare_original">Original</string>
     <string name="process_compare_cleaned">CleanHUD result</string>
