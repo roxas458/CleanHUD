@@ -1,0 +1,313 @@
+package dev.roxas458.cleanhud.processing
+
+import android.content.ContentValues
+import android.content.Context
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMuxer
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.util.Log
+import android.view.Surface
+import dev.roxas458.cleanhud.graphics.GlMaskRenderer
+import dev.roxas458.cleanhud.profiles.MaskRegion
+import java.io.File
+import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * Offline video-only mask processing.
+ *
+ * Decoder output is rendered by the same SurfaceTexture/GLES mask graph used
+ * during live capture. Frames are processed one at a time; no clip-sized
+ * Bitmap array or unbounded queue is allocated. This initial processor drops
+ * source audio rather than copying a potentially unsupported audio track.
+ */
+class OfflineMaskProcessor(private val context: Context) {
+    fun process(
+        sourceUri: Uri,
+        masks: List<MaskRegion>,
+        onProgress: (Float) -> Unit = {},
+    ): Uri {
+        require(masks.isNotEmpty()) { "Add at least one mask region before processing." }
+
+        val extractor = MediaExtractor()
+        var sourceDescriptor: android.os.ParcelFileDescriptor? = null
+        var decoder: MediaCodec? = null
+        var encoder: MediaCodec? = null
+        var encoderInputSurface: Surface? = null
+        var renderer: GlMaskRenderer? = null
+        var muxer: MediaMuxer? = null
+        var outputDescriptor: android.os.ParcelFileDescriptor? = null
+        var outputUri: Uri? = null
+        var outputFile: File? = null
+        var muxerStarted = false
+        var completed = false
+        val drainFailure = AtomicReference<Throwable?>(null)
+        val drainDone = CountDownLatch(1)
+        var drainThread: Thread? = null
+
+        try {
+            sourceDescriptor = context.contentResolver.openFileDescriptor(sourceUri, "r")
+                ?: throw IOException("Could not open the selected video")
+            extractor.setDataSource(sourceDescriptor.fileDescriptor)
+
+            var videoTrack = -1
+            var sourceFormat: MediaFormat? = null
+            for (index in 0 until extractor.trackCount) {
+                val format = extractor.getTrackFormat(index)
+                val mime = format.getString(MediaFormat.KEY_MIME).orEmpty()
+                if (mime.startsWith("video/")) {
+                    videoTrack = index
+                    sourceFormat = format
+                    break
+                }
+            }
+            require(videoTrack >= 0 && sourceFormat != null) { "The selected file has no video track." }
+            val inputFormat = sourceFormat!!
+            val inputMime = inputFormat.getString(MediaFormat.KEY_MIME)
+                ?: throw IOException("The source video codec is unknown")
+            val inputWidth = inputFormat.getInteger(MediaFormat.KEY_WIDTH)
+            val inputHeight = inputFormat.getInteger(MediaFormat.KEY_HEIGHT)
+            require(inputWidth > 0 && inputHeight > 0) { "Invalid source video dimensions." }
+
+            val longEdge = max(inputWidth, inputHeight)
+            val scale = min(1f, 1920f / longEdge)
+            val outputWidth = even((inputWidth * scale).toInt())
+            val outputHeight = even((inputHeight * scale).toInt())
+            val frameRate = runCatching { inputFormat.getInteger(MediaFormat.KEY_FRAME_RATE) }
+                .getOrDefault(30).coerceIn(15, 60)
+            val bitRate = (outputWidth.toLong() * outputHeight.toLong() * 5L)
+                .coerceIn(2_000_000L, 12_000_000L).toInt()
+            val outputFormat = MediaFormat.createVideoFormat(VIDEO_MIME, outputWidth, outputHeight).apply {
+                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                setInteger(MediaFormat.KEY_BIT_RATE, bitRate)
+                setInteger(MediaFormat.KEY_FRAME_RATE, frameRate)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+            }
+
+            val target = createOutput()
+            muxer = target.first
+            outputUri = target.second
+            outputDescriptor = target.third
+            outputFile = target.fourth
+
+            encoder = MediaCodec.createEncoderByType(VIDEO_MIME)
+            encoder.configure(outputFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            encoderInputSurface = encoder.createInputSurface()
+            encoder.start()
+
+            renderer = GlMaskRenderer(
+                outputSurface = encoderInputSurface,
+                inputWidth = inputWidth,
+                inputHeight = inputHeight,
+                outputWidth = outputWidth,
+                outputHeight = outputHeight,
+                masks = masks,
+            )
+            val decoderSurface = renderer.inputSurface
+                ?: throw IllegalStateException("GPU decoder input surface is unavailable")
+            decoder = MediaCodec.createDecoderByType(inputMime)
+            decoder.configure(inputFormat, decoderSurface, null, 0)
+            decoder.start()
+            extractor.selectTrack(videoTrack)
+
+            val activeEncoder = encoder
+            val activeMuxer = muxer
+            drainThread = Thread({
+                val info = MediaCodec.BufferInfo()
+                try {
+                    var outputDone = false
+                    var trackIndex = -1
+                    var muxerRunning = false
+                    while (!outputDone) {
+                        val index = activeEncoder.dequeueOutputBuffer(info, CODEC_TIMEOUT_US)
+                        when {
+                            index == MediaCodec.INFO_TRY_AGAIN_LATER -> Unit
+                            index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                                check(!muxerRunning) { "Encoder output format changed more than once" }
+                                trackIndex = activeMuxer.addTrack(activeEncoder.outputFormat)
+                                activeMuxer.start()
+                                muxerRunning = true
+                                synchronized(muxerLock) { muxerStarted = true; muxerLock.notifyAll() }
+                            }
+                            index >= 0 -> {
+                                val buffer = activeEncoder.getOutputBuffer(index)
+                                if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) info.size = 0
+                                if (info.size > 0) {
+                                    check(muxerRunning && buffer != null) { "Muxer is not ready for encoded samples" }
+                                    buffer.position(info.offset)
+                                    buffer.limit(info.offset + info.size)
+                                    activeMuxer.writeSampleData(trackIndex, buffer, info)
+                                }
+                                outputDone = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+                                activeEncoder.releaseOutputBuffer(index, false)
+                            }
+                        }
+                    }
+                } catch (error: Throwable) {
+                    drainFailure.set(error)
+                    Log.e(TAG, "Offline encoder drain failed", error)
+                } finally {
+                    drainDone.countDown()
+                }
+            }, "CleanHUD-OfflineMuxer").apply { start() }
+
+            val durationUs = runCatching { inputFormat.getLong(MediaFormat.KEY_DURATION) }
+                .getOrDefault(0L).coerceAtLeast(0L)
+            val inputInfo = MediaCodec.BufferInfo()
+            var inputDone = false
+            var outputDone = false
+            var processedFrames = 0L
+            val activeDecoder = decoder
+            val activeRenderer = renderer
+
+            while (!outputDone) {
+                drainFailure.get()?.let { throw IOException("Encoder failed during processing", it) }
+
+                if (!inputDone) {
+                    val inputIndex = activeDecoder.dequeueInputBuffer(CODEC_TIMEOUT_US)
+                    if (inputIndex >= 0) {
+                        val inputBuffer = activeDecoder.getInputBuffer(inputIndex)
+                            ?: throw IOException("Decoder input buffer is unavailable")
+                        inputBuffer.clear()
+                        val size = extractor.readSampleData(inputBuffer, 0)
+                        if (size < 0) {
+                            activeDecoder.queueInputBuffer(
+                                inputIndex, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM,
+                            )
+                            inputDone = true
+                        } else {
+                            val presentationTime = extractor.sampleTime.coerceAtLeast(0L)
+                            activeDecoder.queueInputBuffer(
+                                inputIndex,
+                                0,
+                                size,
+                                presentationTime,
+                                extractor.sampleFlags,
+                            )
+                            extractor.advance()
+                        }
+                    }
+                }
+
+                val outputIndex = activeDecoder.dequeueOutputBuffer(inputInfo, CODEC_TIMEOUT_US)
+                if (outputIndex >= 0) {
+                    val shouldRender = inputInfo.size > 0
+                    val frameBaseline = activeRenderer.framesRendered()
+                    activeDecoder.releaseOutputBuffer(outputIndex, shouldRender)
+                    if (shouldRender) {
+                        check(activeRenderer.awaitFrameAfter(frameBaseline, FRAME_TIMEOUT_MS)) {
+                            "Timed out waiting for the GPU to process a decoded frame."
+                        }
+                        processedFrames++
+                        if (durationUs > 0L && processedFrames % PROGRESS_INTERVAL == 0L) {
+                            val progress = (inputInfo.presentationTimeUs.toFloat() / durationUs).coerceIn(0f, 0.99f)
+                            onProgress(progress)
+                        }
+                    }
+                    outputDone = inputInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+                }
+            }
+
+            activeEncoder.signalEndOfInputStream()
+            check(drainDone.await(ENCODER_DRAIN_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                "Timed out while finalizing the processed MP4."
+            }
+            drainFailure.get()?.let { throw IOException("Could not encode the processed video", it) }
+            synchronized(muxerLock) {
+                check(muxerStarted) { "The video encoder produced no output format." }
+            }
+            completed = true
+            onProgress(1f)
+        } catch (error: Throwable) {
+            outputUri?.let { runCatching { context.contentResolver.delete(it, null, null) } }
+            outputFile?.let { runCatching { it.delete() } }
+            throw error
+        } finally {
+            runCatching { decoder?.stop() }
+            runCatching { decoder?.release() }
+            runCatching { renderer?.close() }
+            runCatching { encoder?.stop() }
+            runCatching { encoder?.release() }
+            runCatching { encoderInputSurface?.release() }
+            if (muxer != null) {
+                if (completed) {
+                    runCatching { muxer?.stop() }
+                }
+                runCatching { muxer?.release() }
+            }
+            runCatching { outputDescriptor?.close() }
+            runCatching { sourceDescriptor?.close() }
+            runCatching { extractor.release() }
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val uri = outputUri ?: throw IOException("Output video URI is missing")
+            val values = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
+            context.contentResolver.update(uri, values, null, null)
+            return uri
+        }
+        val file = outputFile ?: throw IOException("Output video file is missing")
+        android.media.MediaScannerConnection.scanFile(context, arrayOf(file.absolutePath), arrayOf("video/mp4"), null)
+        return Uri.fromFile(file)
+    }
+
+    private fun createOutput(): OutputTarget {
+        val filename = "CleanHUD_Cleaned_${System.currentTimeMillis()}.mp4"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Video.Media.DISPLAY_NAME, filename)
+                put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/CleanHUD")
+                put(MediaStore.Video.Media.IS_PENDING, 1)
+            }
+            val uri = context.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+                ?: throw IOException("Could not create the processed video in MediaStore")
+            val descriptor = context.contentResolver.openFileDescriptor(uri, "w")
+                ?: throw IOException("Could not open the processed video file")
+            return OutputTarget(
+                MediaMuxer(descriptor.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4),
+                uri,
+                descriptor,
+                null,
+            )
+        }
+        val directory = context.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: context.filesDir
+        if (!directory.exists() && !directory.mkdirs()) throw IOException("Could not create output folder")
+        val file = File(directory, filename)
+        return OutputTarget(
+            MediaMuxer(file.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4),
+            null,
+            null,
+            file,
+        )
+    }
+
+    private data class OutputTarget(
+        val muxer: MediaMuxer,
+        val uri: Uri?,
+        val descriptor: android.os.ParcelFileDescriptor?,
+        val file: File?,
+    )
+
+    private fun even(value: Int): Int = value.coerceAtLeast(2) and -2
+
+    private companion object {
+        const val TAG = "CleanHUDOffline"
+        const val VIDEO_MIME = "video/avc"
+        const val CODEC_TIMEOUT_US = 10_000L
+        const val FRAME_TIMEOUT_MS = 5_000L
+        const val ENCODER_DRAIN_TIMEOUT_SECONDS = 120L
+        const val PROGRESS_INTERVAL = 5L
+        val muxerLock = Object()
+    }
+}
