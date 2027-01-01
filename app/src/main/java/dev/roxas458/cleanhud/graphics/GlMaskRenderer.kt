@@ -227,7 +227,7 @@ class GlMaskRenderer(
             maskArray[offset + 1] = rect.top
             maskArray[offset + 2] = rect.right
             maskArray[offset + 3] = rect.bottom
-            styleArray[index] = if (rect.style == MaskStyle.SOLID) 1 else 0
+            styleArray[index] = when (rect.style) { MaskStyle.BLUR -> 0; MaskStyle.SOLID -> 1; MaskStyle.EDGE_RESTORE -> 2 }
         }
     }
 
@@ -364,6 +364,16 @@ class GlMaskRenderer(
                 return sum / 12.0;
             }
 
+            vec4 edgeRestore(vec2 uv, vec4 rect) {
+                float dx = min(vMaskCoord.x - rect.x, rect.z - vMaskCoord.x) + uTexelSize.x * 2.0;
+                float dy = min(vMaskCoord.y - rect.y, rect.w - vMaskCoord.y) + uTexelSize.y * 2.0;
+                vec4 horizontal = texture2D(sTexture, uv + vec2(dx, 0.0)) +
+                                  texture2D(sTexture, uv - vec2(dx, 0.0));
+                vec4 vertical = texture2D(sTexture, uv + vec2(0.0, dy)) +
+                                texture2D(sTexture, uv - vec2(0.0, dy));
+                return mix((horizontal + vertical) * 0.25, blurredSample(uv), 0.25);
+            }
+
             void main() {
                 vec4 color = texture2D(sTexture, vTexCoord);
                 for (int i = 0; i < 8; i++) {
@@ -372,9 +382,13 @@ class GlMaskRenderer(
                     bool inside = vMaskCoord.x >= rect.x && vMaskCoord.x <= rect.z &&
                                   vMaskCoord.y >= rect.y && vMaskCoord.y <= rect.w;
                     if (inside) {
-                        color = uMaskStyles[i] == 1
-                            ? vec4(0.025, 0.035, 0.045, 1.0)
-                            : blurredSample(vTexCoord);
+                        if (uMaskStyles[i] == 1) {
+                            color = vec4(0.025, 0.035, 0.045, 1.0);
+                        } else if (uMaskStyles[i] == 2) {
+                            color = edgeRestore(vTexCoord, rect);
+                        } else {
+                            color = blurredSample(vTexCoord);
+                        }
                     }
                 }
                 gl_FragColor = color;

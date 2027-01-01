@@ -7,7 +7,7 @@ import java.util.UUID
 import kotlin.math.max
 import kotlin.math.min
 
-enum class MaskStyle { BLUR, SOLID }
+enum class MaskStyle { BLUR, SOLID, EDGE_RESTORE }
 
 data class MaskRegion(
     val left: Float,
