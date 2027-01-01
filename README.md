@@ -63,7 +63,7 @@ Open the project in Android Studio with JDK 17+ and Android SDK Platform 37 inst
     .\gradlew.bat :app:testDebugUnitTest
     .\gradlew.bat :app:assembleDebug
 
-GitHub Actions are intentionally not configured to build automatically. This source update has not yet been compiled or runtime-tested in this environment because no Android SDK/Gradle installation is available.
+GitHub Actions includes a **manual-only Android Build** workflow. It runs `:app:testDebugUnitTest` and `:app:assembleDebug` with Gradle 9.6.0 and Android SDK Platform 37, then uploads the Debug APK as a workflow artifact. Open [Android Build](https://github.com/roxas458/CleanHUD/actions/workflows/android-build.yml) and select **Run workflow**. Ordinary pushes do not start builds. The source update has not yet been compiled or runtime-tested; verify the workflow result before installing the APK.
 
 ## Documentation
 
