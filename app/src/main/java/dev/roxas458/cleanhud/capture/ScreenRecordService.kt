@@ -29,6 +29,8 @@ import android.util.Log
 import android.view.Surface
 import android.view.WindowManager
 import dev.roxas458.cleanhud.MainActivity
+import dev.roxas458.cleanhud.graphics.GlMaskRenderer
+import dev.roxas458.cleanhud.profiles.GameProfileStore
 import dev.roxas458.cleanhud.R
 import java.io.File
 import java.io.IOException
@@ -47,6 +49,7 @@ class ScreenRecordService : Service() {
     private var virtualDisplay: VirtualDisplay? = null
     private var encoder: MediaCodec? = null
     private var encoderSurface: Surface? = null
+    private var maskRenderer: GlMaskRenderer? = null
     private var muxer: MediaMuxer? = null
     private var outputDescriptor: ParcelFileDescriptor? = null
     private var outputUri: Uri? = null
@@ -180,6 +183,20 @@ class ScreenRecordService : Service() {
         encoderSurface = selectedEncoder.createInputSurface()
         selectedEncoder.start()
 
+        // Keep the 0-mask path direct for minimum overhead. Only create EGL/GLES
+        // resources when a saved game profile actually contains HUD regions.
+        val activeMasks = GameProfileStore(this).selected()?.regions.orEmpty()
+        if (activeMasks.isNotEmpty()) {
+            maskRenderer = GlMaskRenderer(
+                outputSurface = encoderSurface ?: throw IllegalStateException("Encoder input surface is missing"),
+                inputWidth = width,
+                inputHeight = height,
+                outputWidth = width,
+                outputHeight = height,
+                masks = activeMasks,
+            )
+        }
+
         val manager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         projection = manager.getMediaProjection(resultCode, resultData)
             ?: throw IllegalStateException(getString(R.string.recording_projection_unavailable))
@@ -197,7 +214,7 @@ class ScreenRecordService : Service() {
             height,
             displayMetrics.densityDpi,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            encoderSurface,
+            maskRenderer?.inputSurface ?: encoderSurface,
             null,
             null,
         ) ?: throw IllegalStateException(getString(R.string.recording_display_unavailable))
@@ -326,6 +343,8 @@ class ScreenRecordService : Service() {
         if (!finalized.compareAndSet(false, true)) return
         var completed = false
         try {
+            runCatching { maskRenderer?.close() }
+            maskRenderer = null
             runCatching { encoderSurface?.release() }
             encoderSurface = null
             runCatching { encoder?.stop() }
@@ -391,6 +410,8 @@ class ScreenRecordService : Service() {
         virtualDisplay = null
         runCatching { projection?.stop() }
         projection = null
+        runCatching { maskRenderer?.close() }
+        maskRenderer = null
         runCatching { encoderSurface?.release() }
         encoderSurface = null
         runCatching { encoder?.stop() }
@@ -423,6 +444,7 @@ class ScreenRecordService : Service() {
         if (!finalized.get() && !stopRequested.get()) {
             runCatching { virtualDisplay?.release() }
             runCatching { projection?.stop() }
+            runCatching { maskRenderer?.close() }
             runCatching { encoderSurface?.release() }
             runCatching { encoder?.stop() }
             runCatching { encoder?.release() }
