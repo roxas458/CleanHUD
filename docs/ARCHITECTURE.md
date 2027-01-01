@@ -18,7 +18,7 @@ The masked path uses one GL thread and a fixed shader array of up to eight recta
 
 ## Profile model
 
-Each profile stores a stable local ID, display name, optional Android package-name metadata, and up to eight normalized rectangles with a style (BLUR, SOLID, or EDGE_RESTORE).
+Each profile stores a stable local ID, display name, optional Android package-name metadata, a persisted screenshot preview URI, and up to eight normalized rectangles with a style (BLUR, SOLID, or EDGE_RESTORE). The screenshot is loaded asynchronously and downscaled for editor display.
 
 Coordinates are floats in [0,1] relative to the captured frame, not absolute screen pixels. This allows one profile to scale between resolutions, but it does not automatically compensate for HUD layouts that change across aspect ratios or game settings. Profiles are selected manually; no Usage Access or accessibility monitoring is used.
 

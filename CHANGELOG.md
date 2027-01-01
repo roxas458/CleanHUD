@@ -3,7 +3,8 @@
 ## 0.2.0 — HUD Mask Engine
 
 - Added local game profiles with normalized rectangular mask regions.
-- Added a drag-to-create mask editor and per-profile mask-style selection.
+- Added a drag-to-create mask editor with optional downscaled screenshot backgrounds persisted per game profile.
+- Added per-profile mask-style selection.
 - Added OpenGL ES masking for live recording when the selected profile contains regions.
 - Preserved the direct Surface-to-encoder path for profiles without masks.
 - Added blur, solid fill, and experimental edge-guided fill shader modes.

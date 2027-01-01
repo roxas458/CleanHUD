@@ -4,6 +4,8 @@ import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.content.Intent
 import android.content.IntentFilter
 import android.media.projection.MediaProjectionManager
@@ -54,6 +56,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
@@ -61,6 +65,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.roxas458.cleanhud.capture.ScreenRecordService
@@ -71,6 +76,7 @@ import dev.roxas458.cleanhud.profiles.MaskRegion
 import dev.roxas458.cleanhud.profiles.MaskStyle
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.max
 import kotlin.math.min
 
@@ -80,8 +86,12 @@ class MainActivity : androidx.activity.ComponentActivity() {
     private val isProcessing = mutableStateOf(false)
     private val processingProgress = mutableStateOf(0f)
     private val processedVideoUri = mutableStateOf<Uri?>(null)
+    private val profilePreviewUri = mutableStateOf("")
+    private val profilePreviewBitmap = mutableStateOf<ImageBitmap?>(null)
+    private val previewLoadToken = AtomicInteger(0)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val processingExecutor = Executors.newSingleThreadExecutor()
+    private val previewExecutor = Executors.newSingleThreadExecutor()
 
     private val capturePermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
@@ -110,6 +120,15 @@ class MainActivity : androidx.activity.ComponentActivity() {
         if (uri != null) startOfflineProcessing(uri)
     }
 
+    private val openPreviewLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            runCatching {
+                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            loadProfilePreview(uri.toString())
+        }
+    }
+
     private val recorderStatusReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action != ScreenRecordService.ACTION_STATUS) return
@@ -122,6 +141,8 @@ class MainActivity : androidx.activity.ComponentActivity() {
         super.onCreate(savedInstanceState)
         isRecording.value = getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE)
             .getBoolean(KEY_RECORDING_ACTIVE, false)
+        profilePreviewUri.value = GameProfileStore(this).selected()?.previewImageUri.orEmpty()
+        if (profilePreviewUri.value.isNotBlank()) loadProfilePreview(profilePreviewUri.value)
         setContent {
             CleanHudTheme {
                 CleanHudApp(
@@ -130,9 +151,13 @@ class MainActivity : androidx.activity.ComponentActivity() {
                     isProcessing = isProcessing.value,
                     processingProgress = processingProgress.value,
                     processedVideoUri = processedVideoUri.value,
+                    profilePreviewUri = profilePreviewUri.value,
+                    profilePreviewImage = profilePreviewBitmap.value,
                     onStartRecording = ::requestRecordingPermission,
                     onStopRecording = ::stopRecording,
                     onSelectVideo = { openVideoLauncher.launch(arrayOf("video/*")) },
+                    onChoosePreview = { openPreviewLauncher.launch(arrayOf("image/*")) },
+                    onLoadPreview = ::loadProfilePreview,
                 )
             }
         }
@@ -162,7 +187,46 @@ class MainActivity : androidx.activity.ComponentActivity() {
 
     override fun onDestroy() {
         processingExecutor.shutdownNow()
+        previewExecutor.shutdownNow()
         super.onDestroy()
+    }
+
+    private fun loadProfilePreview(uriString: String) {
+        profilePreviewUri.value = uriString
+        val requestId = previewLoadToken.incrementAndGet()
+        if (uriString.isBlank()) {
+            profilePreviewBitmap.value = null
+            return
+        }
+        profilePreviewBitmap.value = null
+        val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return
+        previewExecutor.execute {
+            val bitmap = runCatching {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                contentResolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream, null, bounds)
+                }
+                require(bounds.outWidth > 0 && bounds.outHeight > 0) { "Unsupported screenshot image" }
+                var sampleSize = 1
+                val largestEdge = maxOf(bounds.outWidth, bounds.outHeight)
+                while (largestEdge / sampleSize > MAX_PREVIEW_EDGE) sampleSize *= 2
+                val options = BitmapFactory.Options().apply {
+                    inSampleSize = sampleSize
+                    inPreferredConfig = Bitmap.Config.RGB_565
+                }
+                contentResolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream, null, options)
+                }
+            }.getOrNull()
+            mainHandler.post {
+                if (requestId == previewLoadToken.get()) {
+                    profilePreviewBitmap.value = bitmap?.asImageBitmap()
+                    if (bitmap == null) {
+                        statusMessage.value = getString(R.string.preview_load_failed)
+                    }
+                }
+            }
+        }
     }
 
     private fun requestRecordingPermission() {
@@ -219,6 +283,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
     private companion object {
         const val PREFERENCES_NAME = "cleanhud_preferences"
         const val KEY_RECORDING_ACTIVE = "recording_active"
+        const val MAX_PREVIEW_EDGE = 960
     }
 }
 
@@ -246,9 +311,13 @@ private fun CleanHudApp(
     isProcessing: Boolean,
     processingProgress: Float,
     processedVideoUri: Uri?,
+    profilePreviewUri: String,
+    profilePreviewImage: ImageBitmap?,
     onStartRecording: () -> Unit,
     onStopRecording: () -> Unit,
     onSelectVideo: () -> Unit,
+    onChoosePreview: () -> Unit,
+    onLoadPreview: (String) -> Unit,
 ) {
     var page by remember { mutableStateOf(0) }
     val context = LocalContext.current
@@ -275,6 +344,7 @@ private fun CleanHudApp(
         profileName = profile.name
         packageName = profile.packageName
         regions = profile.regions
+        onLoadPreview(profile.previewImageUri)
     }
 
     fun saveProfile() {
@@ -285,6 +355,7 @@ private fun CleanHudApp(
             name = safeName,
             packageName = safePackage,
             regions = regions.map { it.normalized() }.filter { it.isUsable }.take(8),
+            previewImageUri = profilePreviewUri,
         )
         store.save(profile)
         profiles = store.all()
@@ -326,6 +397,8 @@ private fun CleanHudApp(
                     packageName = packageName,
                     regions = regions,
                     selectedStyle = selectedStyle,
+                    previewImage = profilePreviewImage,
+                    onChoosePreview = onChoosePreview,
                     onSelect = ::selectProfile,
                     onNameChange = { profileName = it },
                     onPackageChange = { packageName = it },
@@ -342,6 +415,7 @@ private fun CleanHudApp(
                         profileName = profile.name
                         packageName = ""
                         regions = emptyList()
+                        onLoadPreview("")
                     },
                     onDelete = {
                         if (profiles.size > 1) {
@@ -478,6 +552,8 @@ private fun ProfilesPage(
     packageName: String,
     regions: List<MaskRegion>,
     selectedStyle: MaskStyle,
+    previewImage: ImageBitmap?,
+    onChoosePreview: () -> Unit,
     onSelect: (GameProfile) -> Unit,
     onNameChange: (String) -> Unit,
     onPackageChange: (String) -> Unit,
@@ -518,11 +594,29 @@ private fun ProfilesPage(
 
         Text(stringResource(R.string.mask_editor_title), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         Text(stringResource(R.string.mask_editor_instructions), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                stringResource(if (previewImage == null) R.string.mask_preview_missing else R.string.mask_preview_loaded),
+                modifier = Modifier.weight(1f),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Button(onClick = onChoosePreview) {
+                Text(stringResource(R.string.mask_import_screenshot))
+            }
+        }
         val isPortrait = LocalConfiguration.current.orientation == Configuration.ORIENTATION_PORTRAIT
+        val previewAspect = previewImage?.let { it.width.toFloat() / it.height.coerceAtLeast(1) }
+            ?: if (isPortrait) 9f / 16f else 16f / 9f
         MaskEditorCanvas(
             regions = regions,
             style = selectedStyle,
-            aspectRatio = if (isPortrait) 9f / 16f else 16f / 9f,
+            aspectRatio = previewAspect,
+            previewImage = previewImage,
             onRegionAdded = onAddRegion,
         )
 
@@ -577,6 +671,7 @@ private fun MaskEditorCanvas(
     regions: List<MaskRegion>,
     style: MaskStyle,
     aspectRatio: Float,
+    previewImage: ImageBitmap?,
     onRegionAdded: (MaskRegion) -> Unit,
 ) {
     var dragStart by remember { mutableStateOf<Offset?>(null) }
@@ -623,7 +718,13 @@ private fun MaskEditorCanvas(
             },
     ) {
         drawRect(Color(0xFF17232D))
-        val gridColor = Color(0xFF29404C)
+        if (previewImage != null) {
+            drawImage(
+                image = previewImage,
+                dstSize = IntSize(size.width.toInt().coerceAtLeast(1), size.height.toInt().coerceAtLeast(1)),
+            )
+        }
+        val gridColor = Color(0x665A7180)
         for (x in 1..3) {
             val px = size.width * x / 4f
             drawLine(gridColor, Offset(px, 0f), Offset(px, size.height), 1.dp.toPx())

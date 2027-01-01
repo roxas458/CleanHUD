@@ -4,9 +4,9 @@
 
 Each region stores four normalized floating-point values: left and right horizontal coordinates in [0,1], and top and bottom vertical coordinates in [0,1].
 
-The editor converts drag coordinates from its 16:9 preview canvas into normalized values. The same region can be applied at a different capture resolution. It does not guarantee correct placement when the game changes HUD layout, aspect ratio, or orientation.
+The editor can display a user-selected game screenshot. The image is decoded off the UI thread and downscaled to a maximum 960-pixel long edge using RGB_565 to keep editor memory bounded. The screenshot URI is persisted with the profile. Drag coordinates map to normalized image coordinates. When no screenshot is imported, the editor falls back to a portrait/landscape grid. The same region can be applied at a different capture resolution. It does not guarantee correct placement when the game changes HUD layout, aspect ratio, or orientation.
 
-The profile is selected manually. An optional package name is stored as descriptive metadata only; CleanHUD does not monitor which app is in the foreground.
+The profile is selected manually. An optional package name is stored as descriptive metadata only; CleanHUD does not monitor which app is in the foreground. Screenshot previews are local editor references and are not embedded into video exports.
 
 ## Shader styles
 

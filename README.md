@@ -8,8 +8,8 @@ CleanHUD is an Android companion recorder for mobile games and ports whose virtu
 
 ## 0.2.0 — HUD Mask Engine
 
-- Game profiles save up to eight normalized rectangular masks per game. Profiles are selected manually; the optional package name is metadata and is not used for background app detection.
-- Drag-to-create mask editor for a joystick, action buttons, or other HUD areas. Regions are stored relative to the frame.
+- Game profiles save a screenshot preview and up to eight normalized rectangular masks per game. Profiles are selected manually; the optional package name is metadata and is not used for background app detection.
+- Drag-to-create mask editor for a joystick, action buttons, or other HUD areas. Import a game screenshot as the editor background; it is downscaled to a maximum 960-pixel long edge and stored locally per profile. Regions are stored relative to the frame.
 - GPU masking: when the selected profile has masks, live recording uses a MediaProjection → SurfaceTexture → OpenGL ES shader → H.264 encoder pipeline. With no masks, recording retains the direct Surface-to-codec path.
 - Mask styles: lightweight blur, solid fill, and experimental edge-guided fill.
 - Offline processing: choose a saved video and process decoded frames one at a time through the GPU renderer. The original is left untouched; a new MP4 is exported to Movies/CleanHUD.

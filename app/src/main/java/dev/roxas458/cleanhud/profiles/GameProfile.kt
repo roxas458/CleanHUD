@@ -33,6 +33,7 @@ data class GameProfile(
     val name: String,
     val packageName: String = "",
     val regions: List<MaskRegion> = emptyList(),
+    val previewImageUri: String = "",
 )
 
 class GameProfileStore(context: Context) {
@@ -70,6 +71,7 @@ class GameProfileStore(context: Context) {
                             name = item.optString("name", "Game profile"),
                             packageName = item.optString("packageName", ""),
                             regions = regions,
+                            previewImageUri = item.optString("previewImageUri", ""),
                         ),
                     )
                 }
@@ -126,7 +128,8 @@ class GameProfileStore(context: Context) {
                     .put("id", profile.id)
                     .put("name", profile.name)
                     .put("packageName", profile.packageName)
-                    .put("regions", regions),
+                    .put("regions", regions)
+                    .put("previewImageUri", profile.previewImageUri),
             )
         }
         preferences.edit().putString(KEY_PROFILES, array.toString()).apply()

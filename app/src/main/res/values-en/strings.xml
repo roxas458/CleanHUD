@@ -49,7 +49,7 @@
     <string name="profile_name">Game name</string>
     <string name="profile_package">Android package (optional)</string>
     <string name="mask_editor_title">HUD mask editor</string>
-    <string name="mask_editor_instructions">Drag across the preview to mark a joystick, buttons, or other HUD elements. Rotate the phone to match the game's orientation before editing.</string>
+    <string name="mask_editor_instructions">Load a game screenshot and drag directly over the joystick, buttons, or other HUD elements. Coordinates are saved relative to the screenshot and frame size.</string>
     <string name="mask_style_title">Mask style</string>
     <string name="mask_style_blur">Blur</string>
     <string name="mask_style_solid">Solid fill</string>
@@ -71,4 +71,8 @@
     <string name="process_no_masks">Add and save at least one mask in the game profile first.</string>
     <string name="process_output_available">Processed MP4 saved. The source file was not changed.</string>
     <string name="process_limits">The first offline-processing version creates a video without the source audio track. HDR, variable frame rate, and some codec profiles may need additional validation. Keep CleanHUD open until processing finishes.</string>
+    <string name="mask_preview_missing">No game screenshot selected. You can still draw masks on the grid.</string>
+    <string name="mask_preview_loaded">Screenshot loaded and downscaled for the editor.</string>
+    <string name="mask_import_screenshot">Choose screenshot</string>
+    <string name="preview_load_failed">Could not load the preview image.</string>
 </resources>

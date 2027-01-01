@@ -25,6 +25,7 @@ Low overhead is a product requirement, not a last-minute optimization. CleanHUD 
 | Live masks | Profile dependent | GPU renderer exists only when the selected profile has regions |
 | Maximum masks | 8 | Fixed shader uniform arrays |
 | Offline processing | User initiated | One decoded frame is handed to the GPU at a time |
+| Editor screenshot | User supplied | Decoded off the UI thread and downscaled to a maximum 960-pixel long edge |
 | AI restoration | Off | Not implemented; never runs during gameplay |
 | Background scanning | Off | No Usage Access or accessibility monitoring |
 

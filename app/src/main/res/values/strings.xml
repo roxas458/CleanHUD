@@ -49,7 +49,7 @@
     <string name="profile_name">Название игры</string>
     <string name="profile_package">Пакет Android (необязательно)</string>
     <string name="mask_editor_title">Редактор областей управления</string>
-    <string name="mask_editor_instructions">Проведи пальцем по предпросмотру, чтобы отметить джойстик, кнопки или другие элементы HUD. Перед редактированием поверни телефон так же, как ориентирована игра.</string>
+    <string name="mask_editor_instructions">Загрузи скриншот игры и проведи пальцем прямо по джойстику, кнопкам или другим элементам HUD. Координаты сохраняются относительно скриншота и масштаба кадра.</string>
     <string name="mask_style_title">Способ скрытия</string>
     <string name="mask_style_blur">Размытие</string>
     <string name="mask_style_solid">Заливка</string>
@@ -71,4 +71,8 @@
     <string name="process_no_masks">Сначала добавь и сохрани хотя бы одну область в профиле игры.</string>
     <string name="process_output_available">Готовый MP4 сохранён. Исходный файл не изменён.</string>
     <string name="process_limits">Первая версия офлайн-обработки создаёт видео без исходной аудиодорожки. HDR, переменная частота кадров и некоторые профили кодеков могут требовать дополнительной проверки. Не закрывай CleanHUD до завершения обработки.</string>
+    <string name="mask_preview_missing">Скриншот игры не выбран. Можно разметить области по сетке.</string>
+    <string name="mask_preview_loaded">Скриншот загружен и уменьшен для редактора.</string>
+    <string name="mask_import_screenshot">Выбрать скриншот</string>
+    <string name="preview_load_failed">Не удалось загрузить изображение предпросмотра.</string>
 </resources>
