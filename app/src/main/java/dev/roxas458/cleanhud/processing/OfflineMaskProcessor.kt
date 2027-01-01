@@ -141,7 +141,7 @@ class OfflineMaskProcessor(private val context: Context) {
                                 trackIndex = activeMuxer.addTrack(activeEncoder.outputFormat)
                                 activeMuxer.start()
                                 muxerRunning = true
-                                synchronized(muxerLock) { muxerStarted = true; muxerLock.notifyAll() }
+                                synchronized(muxerLock) { muxerStarted = true }
                             }
                             index >= 0 -> {
                                 val buffer = activeEncoder.getOutputBuffer(index)
@@ -276,14 +276,25 @@ class OfflineMaskProcessor(private val context: Context) {
             }
             val uri = context.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
                 ?: throw IOException("Could not create the processed video in MediaStore")
-            val descriptor = context.contentResolver.openFileDescriptor(uri, "w")
-                ?: throw IOException("Could not open the processed video file")
-            return OutputTarget(
-                MediaMuxer(descriptor.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4),
-                uri,
-                descriptor,
-                null,
-            )
+            val descriptor = try {
+                context.contentResolver.openFileDescriptor(uri, "w")
+                    ?: throw IOException("Could not open the processed video file")
+            } catch (error: Exception) {
+                runCatching { context.contentResolver.delete(uri, null, null) }
+                throw error
+            }
+            return try {
+                OutputTarget(
+                    MediaMuxer(descriptor.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4),
+                    uri,
+                    descriptor,
+                    null,
+                )
+            } catch (error: Exception) {
+                runCatching { descriptor.close() }
+                runCatching { context.contentResolver.delete(uri, null, null) }
+                throw error
+            }
         }
         val directory = context.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: context.filesDir
         if (!directory.exists() && !directory.mkdirs()) throw IOException("Could not create output folder")

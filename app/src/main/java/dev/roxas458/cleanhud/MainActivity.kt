@@ -3,6 +3,7 @@ package dev.roxas458.cleanhud
 import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.res.Configuration
 import android.content.Intent
 import android.content.IntentFilter
 import android.media.projection.MediaProjectionManager
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -56,6 +58,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -298,7 +301,10 @@ private fun CleanHudApp(
                 Text(stringResource(R.string.app_tagline), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            ) {
                 NavigationChip(stringResource(R.string.tab_capture), page == 0, Modifier.weight(1f)) { page = 0 }
                 NavigationChip(stringResource(R.string.tab_profiles), page == 1, Modifier.weight(1f)) { page = 1 }
                 NavigationChip(stringResource(R.string.tab_process), page == 2, Modifier.weight(1f)) { page = 2 }
@@ -512,9 +518,11 @@ private fun ProfilesPage(
 
         Text(stringResource(R.string.mask_editor_title), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         Text(stringResource(R.string.mask_editor_instructions), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        val isPortrait = LocalConfiguration.current.orientation == Configuration.ORIENTATION_PORTRAIT
         MaskEditorCanvas(
             regions = regions,
             style = selectedStyle,
+            aspectRatio = if (isPortrait) 9f / 16f else 16f / 9f,
             onRegionAdded = onAddRegion,
         )
 
@@ -568,6 +576,7 @@ private fun ProfilesPage(
 private fun MaskEditorCanvas(
     regions: List<MaskRegion>,
     style: MaskStyle,
+    aspectRatio: Float,
     onRegionAdded: (MaskRegion) -> Unit,
 ) {
     var dragStart by remember { mutableStateOf<Offset?>(null) }
@@ -576,7 +585,7 @@ private fun MaskEditorCanvas(
     Canvas(
         modifier = Modifier
             .fillMaxWidth()
-            .aspectRatio(16f / 9f)
+            .aspectRatio(aspectRatio)
             .clip(RoundedCornerShape(16.dp))
             .background(Color(0xFF17232D))
             .pointerInput(regions, style) {

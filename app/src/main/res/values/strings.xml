@@ -49,7 +49,7 @@
     <string name="profile_name">Название игры</string>
     <string name="profile_package">Пакет Android (необязательно)</string>
     <string name="mask_editor_title">Редактор областей управления</string>
-    <string name="mask_editor_instructions">Проведи пальцем по предпросмотру, чтобы отметить джойстик, кнопки или другие элементы HUD. Координаты сохраняются относительно кадра.</string>
+    <string name="mask_editor_instructions">Проведи пальцем по предпросмотру, чтобы отметить джойстик, кнопки или другие элементы HUD. Перед редактированием поверни телефон так же, как ориентирована игра.</string>
     <string name="mask_style_title">Способ скрытия</string>
     <string name="mask_style_blur">Размытие</string>
     <string name="mask_style_solid">Заливка</string>

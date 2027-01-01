@@ -176,9 +176,9 @@ class GlMaskRenderer(
     private fun renderLatestFrame() {
         val st = surfaceTexture ?: return
         try {
+            makeCurrent()
             st.updateTexImage()
             st.getTransformMatrix(textureMatrix)
-            makeCurrent()
             GLES20.glUseProgram(program)
 
             val vertices = VERTICES.asReadOnlyBuffer()

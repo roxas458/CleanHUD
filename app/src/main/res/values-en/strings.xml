@@ -49,7 +49,7 @@
     <string name="profile_name">Game name</string>
     <string name="profile_package">Android package (optional)</string>
     <string name="mask_editor_title">HUD mask editor</string>
-    <string name="mask_editor_instructions">Drag across the preview to mark a joystick, buttons, or other HUD elements. Coordinates are saved relative to the frame.</string>
+    <string name="mask_editor_instructions">Drag across the preview to mark a joystick, buttons, or other HUD elements. Rotate the phone to match the game's orientation before editing.</string>
     <string name="mask_style_title">Mask style</string>
     <string name="mask_style_blur">Blur</string>
     <string name="mask_style_solid">Solid fill</string>
