@@ -174,11 +174,11 @@ class ScreenRecordService : Service() {
         }
 
         muxer = createOutputMuxer()
-        encoder = selectEncoder(format, prefs.getBoolean(KEY_HARDWARE_ENCODING, true)).apply {
-            configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            encoderSurface = createInputSurface()
-            start()
-        }
+        val selectedEncoder = selectEncoder(format, prefs.getBoolean(KEY_HARDWARE_ENCODING, true))
+        encoder = selectedEncoder
+        selectedEncoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        encoderSurface = selectedEncoder.createInputSurface()
+        selectedEncoder.start()
 
         val manager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         projection = manager.getMediaProjection(resultCode, resultData)
