@@ -511,6 +511,7 @@ private fun CapturePage(
 ) {
     var lowMemory by remember { mutableStateOf(preferences.getBoolean("low_memory_mode", true)) }
     var hardwareEncoding by remember { mutableStateOf(preferences.getBoolean("hardware_encoding", true)) }
+    var liveMasking by remember { mutableStateOf(preferences.getBoolean("live_masking_enabled", false)) }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Card(
@@ -559,6 +560,10 @@ private fun CapturePage(
         PreferenceCard(stringResource(R.string.hardware_encoding_title), stringResource(R.string.hardware_encoding_description), hardwareEncoding) {
             hardwareEncoding = it
             preferences.edit().putBoolean("hardware_encoding", it).apply()
+        }
+        PreferenceCard(stringResource(R.string.live_masking_title), stringResource(R.string.live_masking_description), liveMasking) {
+            liveMasking = it
+            preferences.edit().putBoolean("live_masking_enabled", it).apply()
         }
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
             Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {

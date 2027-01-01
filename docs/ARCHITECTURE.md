@@ -6,15 +6,17 @@ CleanHUD is a companion recorder. It does not modify a game, inject code into it
 
 ## Live recording
 
-Direct path (profile has no masks):
+Recommended path (default: live HUD masking disabled):
 
 MediaProjection → VirtualDisplay → encoder input Surface → H.264 MediaCodec → MediaMuxer → MP4.
 
-Masked path (selected profile has one or more regions):
+This is the lowest-overhead path in the app: capture is delivered directly to the encoder surface. The recommended workflow removes embedded controls afterward using the offline processor. The default smooth preset caps the long edge at 1280 pixels and targets 30 FPS.
+
+Optional live-mask path (explicit user opt-in and a profile with regions):
 
 MediaProjection → VirtualDisplay → SurfaceTexture producer Surface → OES texture → OpenGL ES mask shader → EGL encoder window Surface → H.264 MediaCodec → MediaMuxer → MP4.
 
-The masked path uses one GL thread and a fixed shader array of up to eight rectangles. It does not make per-frame Kotlin Bitmaps. The direct path remains available to minimize added GPU work when no masks are enabled.
+The masked path uses one GL thread and a fixed shader array of up to eight rectangles. Its vertex buffer is reused, SurfaceTexture notifications are coalesced while the renderer is busy, temporal samplers are not rebound for non-temporal styles, and GL error polling is sampled. This path still adds per-frame GPU work and is not recommended on thermally constrained devices when stable gameplay is the priority.
 
 ## Profile model
 

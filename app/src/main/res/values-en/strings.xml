@@ -21,8 +21,8 @@
     <string name="recording_error">Recording error: %1$s</string>
     <string name="recording_interrupted">Recording was interrupted.</string>
     <string name="performance_title">Performance settings</string>
-    <string name="low_memory_title">Low-memory mode</string>
-    <string name="low_memory_description">Caps the video long edge at 1280 pixels and reduces encoder load.</string>
+    <string name="low_memory_title">Smooth recording mode</string>
+    <string name="low_memory_description">Caps the long edge at 1280 pixels, targets 30 FPS and uses a moderate bitrate. Recommended for games and mid-range phones.</string>
     <string name="hardware_encoding_title">Prefer hardware encoder</string>
     <string name="hardware_encoding_description">Selects an available hardware H.264 encoder when the device exposes one.</string>
     <string name="post_processing_title">Process after recording</string>
@@ -43,8 +43,8 @@
     <string name="unnamed_profile">Untitled</string>
     <string name="new_profile">New profile</string>
     <string name="active_game_profile">Profile: %1$s · masks: %2$d</string>
-    <string name="gpu_mask_status">GPU masks activate automatically</string>
-    <string name="gpu_mask_status_description">When the selected game profile has masks, frames pass through OpenGL ES. With no masks, recording keeps the direct path to the video encoder.</string>
+    <string name="gpu_mask_status">Recording path</string>
+    <string name="gpu_mask_status_description">When live masks are disabled, MediaProjection feeds the hardware video encoder directly. HUD restoration and Optical Flow remain offline features.</string>
     <string name="profiles_title">Game profiles</string>
     <string name="profile_name">Game name</string>
     <string name="profile_package">Android package (optional)</string>
@@ -84,4 +84,6 @@
     <string name="process_compare_original">Original</string>
     <string name="process_compare_cleaned">CleanHUD result</string>
     <string name="process_compare_note">Tap the video to pause or resume playback.</string>
+    <string name="live_masking_title">Remove HUD while recording</string>
+    <string name="live_masking_description">Off by default: capture goes directly to the hardware video encoder without an extra GL pass. Remove the HUD later on the Process tab. Enabling live masks can increase GPU load and affect game smoothness.</string>
 </resources>

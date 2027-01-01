@@ -18,6 +18,7 @@ import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 
 /**
@@ -38,6 +39,8 @@ class GlMaskRenderer(
     private val handler = Handler(thread.looper)
     private val initialized = CountDownLatch(1)
     private val frameLock = Object()
+    private val frameRenderQueued = AtomicBoolean(false)
+    private val vertexBuffer = VERTICES.asReadOnlyBuffer()
 
     @Volatile private var initError: Throwable? = null
     @Volatile private var closed = false
@@ -200,12 +203,28 @@ class GlMaskRenderer(
                 hasHistory1Uniform >= 0 && hasHistory2Uniform >= 0 &&
                 motionTexture1Uniform >= 0 && motionTexture2Uniform >= 0,
         ) { "Temporal shader uniforms are unavailable" }
-        if (temporalEnabled) createTemporalTargets()        if (temporalEnabled) createTemporalTargets()
+        // Sampler bindings are configured once, not rewritten for every live frame.
+        GLES20.glUseProgram(program)
+        GLES20.glUniform1i(historyTexture1Uniform, 1)
+        GLES20.glUniform1i(historyTexture2Uniform, 2)
+        GLES20.glUniform1i(motionTexture1Uniform, 3)
+        GLES20.glUniform1i(motionTexture2Uniform, 4)
+        GLES20.glUniform1i(hasHistory1Uniform, 0)
+        GLES20.glUniform1i(hasHistory2Uniform, 0)
+        GLES20.glUseProgram(0)
+        if (temporalEnabled) createTemporalTargets()
 
         val st = SurfaceTexture(textureId)
         st.setDefaultBufferSize(inputWidth, inputHeight)
         st.setOnFrameAvailableListener({
-            if (!closed) renderLatestFrame()
+            // Several SurfaceTexture notifications may accumulate while GL is busy.
+            // Coalesce them and render the newest available image once the thread is free.
+            if (!closed && frameRenderQueued.compareAndSet(false, true)) {
+                handler.post {
+                    frameRenderQueued.set(false)
+                    if (!closed) renderLatestFrame()
+                }
+            }
         }, handler)
         surfaceTexture = st
         producerSurface = Surface(st)
@@ -227,7 +246,9 @@ class GlMaskRenderer(
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
             GLES20.glViewport(0, 0, outputWidth, outputHeight)
             drawCurrentTexture(drawMasks = true, useHistory = true)
-            checkGl("frame rendering")
+            if (renderedFrames % GL_ERROR_CHECK_INTERVAL == 0L) {
+                checkGl("sampled frame rendering")
+            }
             EGLExt.eglPresentationTimeANDROID(display, eglSurface, st.timestamp.coerceAtLeast(0L))
             check(EGL14.eglSwapBuffers(display, eglSurface)) { "eglSwapBuffers failed" }
 
@@ -246,27 +267,25 @@ class GlMaskRenderer(
         GLES20.glUseProgram(program)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId)
-        val hasLatest = useHistory && temporalEnabled && latestHistorySlot != NO_SLOT
-        val hasOlder = useHistory && temporalEnabled && olderHistorySlot != NO_SLOT
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, if (hasLatest) historyTextureIds[latestHistorySlot] else 0)
-        GLES20.glUniform1i(historyTexture1Uniform, 1)
-        GLES20.glUniform1i(hasHistory1Uniform, if (hasLatest) 1 else 0)
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE2)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, if (hasOlder) historyTextureIds[olderHistorySlot] else 0)
-        GLES20.glUniform1i(historyTexture2Uniform, 2)
-        GLES20.glUniform1i(hasHistory2Uniform, if (hasOlder) 1 else 0)
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-        GLES20.glUniform1i(motionTexture1Uniform, 3)
-        GLES20.glUniform1i(motionTexture2Uniform, 4)
-        if (useHistory && temporalEnabled) uploadMotionTextures()
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE3)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, if (useHistory && temporalEnabled) motionTexture1Id else 0)
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE4)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, if (useHistory && temporalEnabled) motionTexture2Id else 0)
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        if (temporalEnabled) {
+            val hasLatest = useHistory && latestHistorySlot != NO_SLOT
+            val hasOlder = useHistory && olderHistorySlot != NO_SLOT
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, if (hasLatest) historyTextureIds[latestHistorySlot] else 0)
+            GLES20.glUniform1i(hasHistory1Uniform, if (hasLatest) 1 else 0)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE2)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, if (hasOlder) historyTextureIds[olderHistorySlot] else 0)
+            GLES20.glUniform1i(hasHistory2Uniform, if (hasOlder) 1 else 0)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            if (useHistory) uploadMotionTextures()
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE3)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, if (useHistory) motionTexture1Id else 0)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE4)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, if (useHistory) motionTexture2Id else 0)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        }
 
-        val vertices = VERTICES.asReadOnlyBuffer()
+        val vertices = vertexBuffer
         val stride = FLOATS_PER_VERTEX * FLOAT_BYTES
         vertices.position(0)
         GLES20.glEnableVertexAttribArray(positionAttribute)
@@ -519,6 +538,7 @@ class GlMaskRenderer(
 
     companion object {
         private const val MAX_MASKS = 8
+        private const val GL_ERROR_CHECK_INTERVAL = 120L
         private const val EGL_RECORDABLE_ANDROID = 0x3142
         private const val INIT_TIMEOUT_SECONDS = 8L
         private const val FLOAT_BYTES = 4

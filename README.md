@@ -4,7 +4,15 @@
 
 CleanHUD is an Android companion recorder for mobile games and ports whose virtual controls are drawn directly into the game image. Players continue using the controls normally; CleanHUD processes the captured video instead of changing game input.
 
-> **Current status — 0.4.0 development:** sparse local optical flow, a bounded two-previous-frame restoration window, scene-cut/overlap guards and original/result preview have been added to source. Android compilation and physical-device validation are pending.
+> **Current status — 0.5.0 development:** performance-first direct capture is now the default, live HUD processing is opt-in, encoder selection checks supported size/frame rate, and the live GL path reuses buffers and coalesces frame notifications. Android compilation and device benchmarks are pending.
+
+## 0.5.0 — Performance-first Smooth Capture
+
+- Direct capture by default: live HUD masking is disabled unless explicitly enabled. MediaProjection feeds the hardware encoder Surface directly; users can remove HUD after gameplay through the offline processor.
+- Smooth preset: default 1280-pixel long-edge cap at 30 FPS, with an output bitrate scaled to pixel count and frame rate. The 1920-pixel quality option remains available.
+- Encoder compatibility: candidates are filtered by surface-input support and whether they advertise the selected dimensions and frame rate. Hardware encoders are preferred; a software/platform fallback is logged when needed.
+- Live GL path: reusable vertex buffer, coalesced SurfaceTexture notifications, sampler bindings initialized once, no temporal-texture work when Temporal mode is disabled, and sampled rather than per-frame GL error polling.
+- No false promises: this does not make screen capture free. Resolution, live masking, encoder availability, thermals and vendor drivers still affect smoothness. Real-device FPS, drop-frame, heat and battery measurements are required.
 
 ## 0.4.0 — Local Optical Flow & Multi-frame Restoration
 
@@ -45,7 +53,7 @@ CleanHUD is an Android companion recorder for mobile games and ports whose virtu
 
 ## Performance philosophy
 
-CleanHUD does not promise zero memory, CPU, GPU or battery use. The design keeps the direct path when no masks are configured, creates the GL path only when required, uses small bounded analysis buffers, and keeps temporal reconstruction out of gameplay. Real device measurements are required before making quantitative performance claims.
+CleanHUD does not promise zero memory, CPU, GPU or battery use. The recommended workflow keeps live masks disabled, records directly into the encoder and performs HUD cleanup afterward. The default smooth preset limits output to 1280 pixels on the long edge at 30 FPS. Live masking remains an explicit opt-in. Real-device measurements are required before making quantitative performance claims.
 
 ## Build
 
@@ -63,6 +71,7 @@ GitHub Actions are intentionally not configured to build automatically. This sou
 - Architecture: docs/ARCHITECTURE.md
 - Low-memory design: docs/LOW_MEMORY_DESIGN.md
 - Performance test plan: docs/PERFORMANCE.md
+- Performance-first capture architecture: docs/RECORDING_PERFORMANCE.md
 - Android platform requirements: docs/PLATFORM_REQUIREMENTS.md
 - Mask formats and restoration experiments: docs/MASKS_AND_RESTORATION.md
 - Temporal reconstruction: docs/TEMPORAL_RECONSTRUCTION.md

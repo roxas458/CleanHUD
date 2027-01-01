@@ -162,23 +162,25 @@ class ScreenRecordService : Service() {
 
         val prefs = getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE)
         val maxEdge = if (prefs.getBoolean(KEY_LOW_MEMORY, true)) LOW_MEMORY_MAX_EDGE else NORMAL_MAX_EDGE
-        val originalLongEdge = maxOf(displayMetrics.widthPixels, displayMetrics.heightPixels)
-        val scale = minOf(1f, maxEdge.toFloat() / originalLongEdge.toFloat())
-        val width = evenDimension((displayMetrics.widthPixels * scale).toInt())
-        val height = evenDimension((displayMetrics.heightPixels * scale).toInt())
-        val bitRate = (width.toLong() * height.toLong() * 5L)
-            .coerceIn(MIN_BIT_RATE.toLong(), MAX_BIT_RATE.toLong())
-            .toInt()
+        val plan = RecordingPlan.create(
+            displayWidth = displayMetrics.widthPixels,
+            displayHeight = displayMetrics.heightPixels,
+            maxLongEdge = maxEdge,
+            frameRate = TARGET_FRAME_RATE,
+        )
+        val width = plan.width
+        val height = plan.height
 
         val format = MediaFormat.createVideoFormat(VIDEO_MIME_TYPE, width, height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-            setInteger(MediaFormat.KEY_BIT_RATE, bitRate)
-            setInteger(MediaFormat.KEY_FRAME_RATE, TARGET_FRAME_RATE)
+            setInteger(MediaFormat.KEY_BIT_RATE, plan.bitRate)
+            setInteger(MediaFormat.KEY_FRAME_RATE, plan.frameRate)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, I_FRAME_INTERVAL_SECONDS)
         }
 
         muxer = createOutputMuxer()
         val selectedEncoder = selectEncoder(format, prefs.getBoolean(KEY_HARDWARE_ENCODING, true))
+        Log.i(TAG, "Using encoder ${selectedEncoder.name} for ${width}x${height}@${plan.frameRate}, bitrate=${plan.bitRate}")
         encoder = selectedEncoder
         selectedEncoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
         encoderSurface = selectedEncoder.createInputSurface()
@@ -186,7 +188,8 @@ class ScreenRecordService : Service() {
 
         // Keep the 0-mask path direct for minimum overhead. Only create EGL/GLES
         // resources when a saved game profile actually contains HUD regions.
-        val profile = GameProfileStore(this).selected()
+        val liveMaskingEnabled = prefs.getBoolean(KEY_LIVE_MASKING, false)
+        val profile = if (liveMaskingEnabled) GameProfileStore(this).selected() else null
         val activeMasks = profile?.resolveRegions(
             width = displayMetrics.widthPixels,
             height = displayMetrics.heightPixels,
@@ -233,26 +236,38 @@ class ScreenRecordService : Service() {
 
     private fun selectEncoder(format: MediaFormat, preferHardware: Boolean): MediaCodec {
         val mime = format.getString(MediaFormat.KEY_MIME) ?: VIDEO_MIME_TYPE
-        val candidates = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { info ->
+        val width = format.getInteger(MediaFormat.KEY_WIDTH)
+        val height = format.getInteger(MediaFormat.KEY_HEIGHT)
+        val frameRate = format.getInteger(MediaFormat.KEY_FRAME_RATE)
+        val candidates = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.mapNotNull { info ->
             if (!info.isEncoder || info.supportedTypes.none { it.equals(mime, ignoreCase = true) }) {
-                false
-            } else {
-                runCatching {
-                    info.getCapabilitiesForType(mime).colorFormats.contains(
-                        MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface,
-                    )
-                }.getOrDefault(false)
+                return@mapNotNull null
             }
+            runCatching {
+                val capabilities = info.getCapabilitiesForType(mime)
+                if (!capabilities.colorFormats.contains(MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)) {
+                    return@runCatching null
+                }
+                val video = capabilities.videoCapabilities ?: return@runCatching null
+                if (!video.areSizeAndRateSupported(width, height, frameRate.toDouble())) return@runCatching null
+                info
+            }.getOrNull()
         }
-        val selected = if (preferHardware && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            candidates.firstOrNull { it.isHardwareAccelerated } ?: candidates.firstOrNull()
-        } else if (preferHardware) {
-            candidates.firstOrNull { !looksLikeSoftwareCodec(it.name) } ?: candidates.firstOrNull()
-        } else {
-            candidates.firstOrNull()
+        val hardware = candidates.filter { isHardwareEncoder(it) }
+        val selected = if (preferHardware) hardware.firstOrNull() ?: candidates.firstOrNull() else candidates.firstOrNull()
+        if (selected == null) {
+            Log.w(TAG, "No encoder advertised support for ${width}x${height}@${frameRate}; using platform AVC fallback")
+            return MediaCodec.createEncoderByType(mime)
         }
-        return if (selected != null) MediaCodec.createByCodecName(selected.name) else MediaCodec.createEncoderByType(mime)
+        if (!isHardwareEncoder(selected)) {
+            Log.w(TAG, "No compatible hardware AVC encoder found; falling back to ${selected.name}")
+        }
+        return MediaCodec.createByCodecName(selected.name)
     }
+
+    private fun isHardwareEncoder(info: MediaCodecInfo): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) info.isHardwareAccelerated
+        else !looksLikeSoftwareCodec(info.name)
 
     private fun looksLikeSoftwareCodec(name: String): Boolean {
         val value = name.lowercase(Locale.ROOT)
@@ -464,8 +479,6 @@ class ScreenRecordService : Service() {
         super.onDestroy()
     }
 
-    private fun evenDimension(value: Int): Int = value.coerceAtLeast(2) and -2
-
     companion object {
         const val ACTION_STOP = "dev.roxas458.cleanhud.action.STOP_RECORDING"
         const val ACTION_STATUS = "dev.roxas458.cleanhud.action.RECORDING_STATUS"
@@ -479,6 +492,7 @@ class ScreenRecordService : Service() {
         private const val KEY_RECORDING_ACTIVE = "recording_active"
         private const val KEY_LOW_MEMORY = "low_memory_mode"
         private const val KEY_HARDWARE_ENCODING = "hardware_encoding"
+        private const val KEY_LIVE_MASKING = "live_masking_enabled"
         private const val VIDEO_MIME_TYPE = "video/avc"
         private const val NOTIFICATION_CHANNEL_ID = "cleanhud_recording"
         private const val NOTIFICATION_ID = 4580
@@ -487,8 +501,6 @@ class ScreenRecordService : Service() {
         private const val I_FRAME_INTERVAL_SECONDS = 2
         private const val LOW_MEMORY_MAX_EDGE = 1280
         private const val NORMAL_MAX_EDGE = 1920
-        private const val MIN_BIT_RATE = 2000000
-        private const val MAX_BIT_RATE = 12000000
         private const val CODEC_DEQUEUE_TIMEOUT_US = 10000L
         private const val STOP_DRAIN_TIMEOUT_MS = 8000L
         private const val DRAIN_INTERRUPT_WAIT_MS = 500L

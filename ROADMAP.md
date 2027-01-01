@@ -4,8 +4,8 @@
 
 **Repository:** https://github.com/roxas458/CleanHUD  
 **Platform:** Android 8.0+ (API 26), Kotlin, Jetpack Compose, Android MediaProjection / MediaCodec / MediaMuxer, OpenGL ES 2.0  
-**Current development target:** 0.4.0 — Local Optical Flow & Multi-frame Restoration  
-**Release status:** 0.4.0 source implementation committed; Android compilation, APK packaging and physical-device validation remain pending.  
+**Current development target:** 0.5.0 — Performance-first Smooth Capture  
+**Release status:** 0.5.0 performance-first source changes committed; Android compilation, APK packaging, frame-pacing and physical-device benchmarks remain pending.  
 **Build policy:** No automatic GitHub Actions builds unless explicitly requested.
 
 ## Product goal
@@ -18,10 +18,10 @@ The product aims to produce clean gameplay footage by masking embedded touch con
 
 1. Do not promise zero resource use. Screen capture, graphics processing, decoding and encoding necessarily consume memory, GPU/CPU time and battery.
 2. No idle background capture. No MediaProjection, polling, Usage Access, accessibility monitoring, overlay watcher or frame-processing worker while the user is not recording or processing.
-3. Direct path when possible. With no masks, preserve the direct Surface-to-MediaCodec recording pipeline.
+3. Direct path by default. Live HUD masking is opt-in; when disabled, preserve the direct Surface-to-MediaCodec pipeline even if a game profile has masks.
 4. No root and no game injection. Use public Android APIs and explicit user consent.
 5. Bounded memory. No full-session Bitmap arrays, no duration-sized frame queues and no unbounded worker queues.
-6. Temporal/AI work is offline by default. Do not run optical analysis or reconstruction during live gameplay unless a future explicit opt-in feature is separately benchmarked.
+6. Temporal/AI work is offline-only. Live HUD masking is an explicit opt-in; the recommended workflow records directly, then removes HUD afterward.
 7. Preserve source media. Offline processing writes a new file and never overwrites the original.
 8. Be transparent about reconstruction. Hidden pixels cannot be recovered exactly from a single frame; restoration is best-effort and can produce artifacts.
 9. Validate before release claims. A checked source task means code exists, not that it has passed a build or device test.
@@ -172,7 +172,31 @@ The current flow is **sparse local block-matched optical flow**, not dense per-p
 - [ ] Consider a future optional multi-directional/future-frame pass only if bounded buffering and synchronization can be justified.
 - [ ] Keep AI inpainting optional and offline-only; do not bundle a large model in the base app by default.
 
-## Milestone 0.5.0 — Profiles, Compatibility & UX (planned)
+## Milestone 0.5.0 — Performance-first Smooth Capture
+
+**Goal:** Prioritize game frame pacing by making the hardware encoder Surface the default destination and moving optional visual cleanup outside gameplay.
+
+### Source implementation
+
+- [x] Add a direct-capture default that ignores saved profile masks unless the user explicitly enables live HUD removal.
+- [x] Keep offline mask processing and Temporal reconstruction available after gameplay.
+- [x] Add a pure `RecordingPlan` with even dimensions, no upscaling and a default 1280-pixel long-edge cap.
+- [x] Target 30 FPS in Smooth mode and calculate a moderate H.264 bitrate from output pixel count and frame rate.
+- [x] Preserve the optional 1920-pixel Standard mode.
+- [x] Filter advertised H.264 encoder candidates by Surface input, dimensions and target frame rate; prefer hardware encoders and log software/platform fallback.
+- [x] Reuse the GL vertex buffer instead of allocating a buffer view every frame.
+- [x] Coalesce queued SurfaceTexture notifications while GL is busy.
+- [x] Initialize temporal sampler units once and skip temporal texture binding for non-temporal live masking.
+- [x] Poll GL errors every 120 rendered frames instead of every frame.
+- [x] Add capture-plan unit tests and live-capture performance documentation.
+- [ ] Run `:app:testDebugUnitTest` and `:app:assembleDebug`.
+- [ ] Benchmark direct mode against opt-in live masking on at least one lower-tier and one mid-tier phone.
+- [ ] Measure dropped/repeated frames, output timestamps, CPU/GPU use, PSS, temperature and battery before claiming improvement.
+
+### Performance boundary
+
+Direct mode avoids CleanHUD's extra GL render pass, but MediaProjection, hardware encoding, muxing, storage and Android's compositor still consume resources. Live masking always adds shader/compositing work. If only software encoding is available, video encoding may increase CPU load and heat. Smoothness and battery impact depend on the game, codec, display, GPU, thermal state and OEM implementation. Do not claim zero load or guaranteed FPS.
+## Milestone 0.6.0 — Profiles, Compatibility & UX (planned)
 
 - [ ] Layout variant manager for landscape/portrait and common aspect ratios.
 - [ ] Profile import/export and shareable JSON format.
@@ -182,7 +206,7 @@ The current flow is **sparse local block-matched optical flow**, not dense per-p
 - [ ] Processing queue with explicit cancellation and bounded concurrency.
 - [ ] Audio track selection and optional audio transcoding fallback.
 
-## Milestone 0.6.0 — Performance & Release Hardening (planned)
+## Milestone 0.7.0 — Performance & Release Hardening (planned)
 
 - [ ] Device capability detection and conservative encoder fallback.
 - [ ] Direct path fallback when recordable EGL configuration is unavailable.
@@ -197,11 +221,11 @@ The current flow is **sparse local block-matched optical flow**, not dense per-p
 When continuing this project in another chat:
 
 1. Read this root ROADMAP.md first, then README.md and docs/ARCHITECTURE.md.
-2. Treat 0.4.0 as the current development milestone and use docs/TEMPORAL_RECONSTRUCTION.md for the current algorithm limits.
+2. Treat 0.5.0 as the current development milestone. Read docs/RECORDING_PERFORMANCE.md for capture-path rules and docs/TEMPORAL_RECONSTRUCTION.md for offline restoration limits.
 3. Confirm the latest main commit before editing; do not assume earlier chat SHAs are current.
 4. Keep GitHub Actions disabled unless the user explicitly asks for a build workflow.
 5. Do not mark a feature tested merely because source code was committed.
-6. First compile the 0.4.0 branch and validate comparison preview, temporal history reset, audio sync and device GPU limits before expanding the algorithm.
+6. First compile 0.5.0. Validate the direct recording path, live-mask opt-in, encoder selection, recording-plan tests, frame pacing and thermals on physical devices.
 7. Keep this roadmap and docs/ROADMAP.md synchronized after every substantial milestone.
 
 ## Release principle

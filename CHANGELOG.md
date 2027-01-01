@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.0 — Performance-first Smooth Capture (development)
+
+- Made direct MediaProjection-to-encoder capture the default by adding an opt-in preference for live HUD masking. Offline HUD cleanup remains available after recording.
+- Added a pure RecordingPlan that caps the default smooth preset at 1280 pixels on the long edge and 30 FPS, with a resolution/FPS-scaled H.264 bitrate.
+- Filtered advertised encoder candidates by Surface input, supported output dimensions and target frame rate; prefer compatible hardware encoders and log software fallback.
+- Reused the GL vertex buffer instead of allocating a read-only buffer view per rendered frame.
+- Coalesced queued SurfaceTexture notifications so a busy GL thread renders the newest available image instead of building a redundant callback backlog.
+- Configured temporal sampler uniforms once, skipped temporal texture binding work for non-temporal live masks, and sampled GL error polling rather than checking every frame.
+- Added unit tests for capture-plan scaling and dimension alignment.
+- Android APK build, real-device FPS/drop-frame, thermal and battery validation remain pending; no zero-overhead or performance percentage is claimed.
+
 ## 0.4.0 — Local Optical Flow & Multi-frame Restoration (development)
 
 - Replaced the global scene-shift estimate with an 8×5 sparse local block-matched motion field and per-vector confidence.

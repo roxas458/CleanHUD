@@ -21,8 +21,8 @@
     <string name="recording_error">Ошибка записи: %1$s</string>
     <string name="recording_interrupted">Запись была прервана.</string>
     <string name="performance_title">Настройки производительности</string>
-    <string name="low_memory_title">Режим экономии памяти</string>
-    <string name="low_memory_description">Ограничивает длинную сторону видео до 1280 пикселей и снижает нагрузку на кодировщик.</string>
+    <string name="low_memory_title">Режим плавной записи</string>
+    <string name="low_memory_description">Ограничивает длинную сторону до 1280 пикселей, использует 30 FPS и умеренный битрейт. Это рекомендуемый режим для игр и телефонов среднего класса.</string>
     <string name="hardware_encoding_title">Предпочитать аппаратный кодек</string>
     <string name="hardware_encoding_description">Выбирать доступный аппаратный H.264-кодек, когда устройство его предоставляет.</string>
     <string name="post_processing_title">Обработка после записи</string>
@@ -43,8 +43,8 @@
     <string name="unnamed_profile">Без названия</string>
     <string name="new_profile">Новый профиль</string>
     <string name="active_game_profile">Профиль: %1$s · областей: %2$d</string>
-    <string name="gpu_mask_status">GPU-маски активируются автоматически</string>
-    <string name="gpu_mask_status_description">Если выбранный игровой профиль содержит маски, кадры проходят через OpenGL ES. Без масок остаётся прямой путь в видеокодек.</string>
+    <string name="gpu_mask_status">Путь записи</string>
+    <string name="gpu_mask_status_description">Без масок во время записи используется прямой путь MediaProjection → аппаратный видеокодек. Обработка HUD и Optical Flow остаются офлайн-функциями.</string>
     <string name="profiles_title">Профили игр</string>
     <string name="profile_name">Название игры</string>
     <string name="profile_package">Пакет Android (необязательно)</string>
@@ -84,4 +84,6 @@
     <string name="process_compare_original">Оригинал</string>
     <string name="process_compare_cleaned">После CleanHUD</string>
     <string name="process_compare_note">Нажми на видео, чтобы приостановить или продолжить воспроизведение.</string>
+    <string name="live_masking_title">Удалять HUD во время записи</string>
+    <string name="live_masking_description">Выключено по умолчанию: запись идёт напрямую в аппаратный видеокодек без дополнительного GL-прохода. HUD можно удалить после игры на вкладке «Обработка». Включение может повысить нагрузку на GPU и повлиять на плавность игры.</string>
 </resources>
