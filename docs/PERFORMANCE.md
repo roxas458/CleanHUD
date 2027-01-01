@@ -7,10 +7,12 @@ No quantitative memory or FPS improvement is claimed until this version has been
 1. App installed but idle (verify no foreground service or GL thread exists).
 2. Direct recording in Low-memory mode at 30 FPS for 10 minutes.
 3. Live masked recording with one region, then eight regions, at 30 FPS.
-4. Offline processing of 1-, 10-, and 30-minute clips.
-5. Game switching and system-initiated projection stop.
-6. A 30-minute live soak test to detect memory growth and thermal throttling.
-7. Cancellation, low-storage failure, unsupported-codec failure, and app interruption during offline processing.
+4. Offline processing of 1-, 10-, and 30-minute clips, with both ordinary masks and Temporal reconstruction.
+5. Audio passthrough with supported AAC input, unsupported audio format, and no-audio source clips.
+6. Profile layout selection for portrait, landscape, same-aspect different resolutions, and different aspect ratios.
+7. Game switching and system-initiated projection stop.
+8. A 30-minute live soak test to detect memory growth and thermal throttling.
+9. Cancellation, low-storage failure, unsupported-codec failure, and app interruption during offline processing.
 
 ## Metrics
 
@@ -26,6 +28,6 @@ No quantitative memory or FPS improvement is claimed until this version has been
 
 ## Compare
 
-Use the same game, scene, resolution, FPS, brightness, and thermal starting state with and without CleanHUD. Separate direct capture overhead from mask compositing overhead. Compare offline processing separately from gameplay because it runs after recording.
+Use the same game, scene, resolution, FPS, brightness, and thermal starting state with and without CleanHUD. Separate direct capture overhead from mask compositing overhead. Compare offline processing separately from gameplay because it runs after recording. For Temporal mode, report the cost of the 32×18 readback and one previous-frame texture separately from ordinary masking. Verify audio/video synchronization with a sample containing identifiable audio cues.
 
 Set numeric thresholds only after the first real-device baseline. A long recording must not cause memory use to grow with recording duration. For offline processing, peak memory must stay bounded as clip duration increases.

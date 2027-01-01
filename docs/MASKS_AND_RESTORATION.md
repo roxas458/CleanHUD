@@ -22,6 +22,12 @@ Replaces the selected region with a neutral dark color. This is predictable and 
 
 Samples pixels just outside the selected rectangle and blends them to fill the covered area. This is a simple edge-guided extrapolation, not a true reconstruction algorithm. It can work acceptably when the background is smooth and can fail badly when objects move behind the HUD, edges cross the mask, or the background has fine detail.
 
+## Temporal reconstruction prototype (0.3.0)
+
+The Temporal mask mode is available only in the offline video processor. It stores one previous full-resolution decoded frame in a GPU texture. A small 32×18 grayscale image is read back to CPU memory; a bounded block matcher estimates a robust median global translation, which is used to sample the previous frame at a shifted location inside the mask. Live recording deliberately maps this style to edge fill to avoid readback and history-texture cost during gameplay.
+
+This is not dense optical flow. A single global shift cannot describe parallax or independently moving objects. It can also copy stale content when the camera cuts, an object passes through the mask, or the background is disoccluded. The current mode is a prototype and should be treated as an image-quality experiment, not a guaranteed restoration method.
+
 ## Future temporal reconstruction
 
 A stronger offline method could keep a small fixed window of neighboring decoded frames, align them using optical flow, and select pixels that are not covered by the HUD in each frame. The window must remain fixed-size. The method should reject disocclusion mismatches and display a confidence/quality warning. It must not pretend to recreate hidden content exactly.

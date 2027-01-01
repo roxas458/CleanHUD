@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.0 — Temporal HUD Reconstruction & Audio Preservation (development)
+
+- Added a low-resolution grayscale block-matching motion estimator with robust median global displacement.
+- Added a single previous-frame GPU history texture and a temporal mask shader mode.
+- Kept temporal analysis offline-only; live recording falls back to edge-guided fill for Temporal masks.
+- Added compressed source-audio passthrough to the MP4 output when the device muxer accepts the source audio format.
+- Added bounded direct audio-sample buffering and UI feedback for audio preservation availability.
+- Added per-game layout variants keyed by resolution, aspect ratio and orientation.
+- Added root ROADMAP.md as the persistent cross-chat project handoff.
+- Validation and build are still pending; the initial motion model is not dense optical flow and audio compatibility is device-dependent.
+
 ## 0.2.0 — HUD Mask Engine
 
 - Added local game profiles with normalized rectangular mask regions.

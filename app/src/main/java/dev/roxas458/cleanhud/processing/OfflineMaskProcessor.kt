@@ -15,7 +15,9 @@ import android.provider.MediaStore
 import android.util.Log
 import android.view.Surface
 import dev.roxas458.cleanhud.graphics.GlMaskRenderer
+import dev.roxas458.cleanhud.profiles.GameProfile
 import dev.roxas458.cleanhud.profiles.MaskRegion
+import dev.roxas458.cleanhud.profiles.MaskStyle
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.CountDownLatch
@@ -26,23 +28,24 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Offline video-only mask processing.
+ * Offline GPU mask processing with compressed audio passthrough when supported.
  *
- * Decoder output is rendered by the same SurfaceTexture/GLES mask graph used
- * during live capture. Frames are processed one at a time; no clip-sized
- * Bitmap array or unbounded queue is allocated. This initial processor drops
- * source audio rather than copying a potentially unsupported audio track.
+ * Decoder output is rendered by the SurfaceTexture/GLES mask graph. Frames
+ * are processed one at a time; a single bounded audio sample buffer is used
+ * to copy the source audio track without decoding or re-encoding it.
  */
 class OfflineMaskProcessor(private val context: Context) {
     fun process(
         sourceUri: Uri,
-        masks: List<MaskRegion>,
+        profile: GameProfile,
         onProgress: (Float) -> Unit = {},
+        onAudioPreservation: (Boolean) -> Unit = {},
     ): Uri {
-        require(masks.isNotEmpty()) { "Add at least one mask region before processing." }
-
         val extractor = MediaExtractor()
         var sourceDescriptor: android.os.ParcelFileDescriptor? = null
+        var audioExtractor: MediaExtractor? = null
+        var audioDescriptor: android.os.ParcelFileDescriptor? = null
+        var audioMuxerTrack = -1
         var decoder: MediaCodec? = null
         var encoder: MediaCodec? = null
         var encoderInputSurface: Surface? = null
@@ -76,12 +79,48 @@ class OfflineMaskProcessor(private val context: Context) {
                 }
             }
             require(videoTrack >= 0 && sourceFormat != null) { "The selected file has no video track." }
+            var sourceAudioTrack = -1
+            var sourceAudioFormat: MediaFormat? = null
+            for (index in 0 until extractor.trackCount) {
+                val format = extractor.getTrackFormat(index)
+                if (format.getString(MediaFormat.KEY_MIME).orEmpty().startsWith("audio/")) {
+                    sourceAudioTrack = index
+                    sourceAudioFormat = format
+                    break
+                }
+            }
+            if (sourceAudioTrack >= 0 && sourceAudioFormat != null) {
+                val descriptor = runCatching {
+                    context.contentResolver.openFileDescriptor(sourceUri, "r")
+                }.getOrNull()
+                if (descriptor != null) {
+                    val candidate = runCatching {
+                        MediaExtractor().apply {
+                            setDataSource(descriptor.fileDescriptor)
+                            selectTrack(sourceAudioTrack)
+                        }
+                    }.getOrNull()
+                    if (candidate != null) {
+                        audioDescriptor = descriptor
+                        audioExtractor = candidate
+                    } else {
+                        runCatching { descriptor.close() }
+                    }
+                }
+            }
             val inputFormat = sourceFormat!!
             val inputMime = inputFormat.getString(MediaFormat.KEY_MIME)
                 ?: throw IOException("The source video codec is unknown")
             val inputWidth = inputFormat.getInteger(MediaFormat.KEY_WIDTH)
             val inputHeight = inputFormat.getInteger(MediaFormat.KEY_HEIGHT)
             require(inputWidth > 0 && inputHeight > 0) { "Invalid source video dimensions." }
+            val videoOrientation = if (inputWidth >= inputHeight) {
+                android.content.res.Configuration.ORIENTATION_LANDSCAPE
+            } else {
+                android.content.res.Configuration.ORIENTATION_PORTRAIT
+            }
+            val masks = profile.resolveRegions(inputWidth, inputHeight, videoOrientation)
+            require(masks.isNotEmpty()) { "The selected game profile has no masks for this video layout." }
 
             val longEdge = max(inputWidth, inputHeight)
             val scale = min(1f, 1920f / longEdge)
@@ -104,6 +143,15 @@ class OfflineMaskProcessor(private val context: Context) {
             outputDescriptor = target.third
             outputFile = target.fourth
 
+            if (sourceAudioFormat != null && audioExtractor != null) {
+                audioMuxerTrack = runCatching {
+                    muxer?.addTrack(sourceAudioFormat!!) ?: -1
+                }.onFailure { error ->
+                    Log.w(TAG, "Source audio format is not supported by this MP4 muxer; audio will be omitted.", error)
+                }.getOrDefault(-1)
+            }
+            onAudioPreservation(audioMuxerTrack >= 0)
+
             val outputEncoder = createVideoEncoder(outputFormat)
             encoder = outputEncoder
             outputEncoder.configure(outputFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
@@ -118,6 +166,7 @@ class OfflineMaskProcessor(private val context: Context) {
                 outputWidth = outputWidth,
                 outputHeight = outputHeight,
                 masks = masks,
+                enableTemporalRestoration = masks.any { it.style == MaskStyle.TEMPORAL },
             )
             renderer = gpuRenderer
             val decoderSurface = gpuRenderer.inputSurface
@@ -232,6 +281,15 @@ class OfflineMaskProcessor(private val context: Context) {
             }
             drainFailure.get()?.let { throw IOException("Could not encode the processed video", it) }
             check(muxerStarted.get()) { "The video encoder produced no output format." }
+            if (audioMuxerTrack >= 0) {
+                copyAudioSamples(
+                    source = audioExtractor ?: throw IOException("Audio extractor is unavailable"),
+                    format = sourceAudioFormat ?: throw IOException("Audio format is unavailable"),
+                    muxer = activeMuxer,
+                    muxerTrackIndex = audioMuxerTrack,
+                )
+                onAudioPreservation(true)
+            }
             completed = true
             onProgress(1f)
         } catch (error: Throwable) {
@@ -261,6 +319,8 @@ class OfflineMaskProcessor(private val context: Context) {
                 runCatching { muxer?.release() }
             }
             runCatching { outputDescriptor?.close() }
+            runCatching { audioExtractor?.release() }
+            runCatching { audioDescriptor?.close() }
             runCatching { sourceDescriptor?.close() }
             runCatching { extractor.release() }
             if (!completed) {
@@ -280,6 +340,43 @@ class OfflineMaskProcessor(private val context: Context) {
         val file = outputFile ?: throw IOException("Output video file is missing")
         android.media.MediaScannerConnection.scanFile(context, arrayOf(file.absolutePath), arrayOf("video/mp4"), null)
         return Uri.fromFile(file)
+    }
+
+    private fun copyAudioSamples(
+        source: MediaExtractor,
+        format: MediaFormat,
+        muxer: MediaMuxer,
+        muxerTrackIndex: Int,
+    ) {
+        val requestedCapacity = runCatching {
+            format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
+        }.getOrDefault(DEFAULT_AUDIO_BUFFER_BYTES)
+        val capacity = requestedCapacity.coerceIn(MIN_AUDIO_BUFFER_BYTES, MAX_AUDIO_BUFFER_BYTES)
+        val buffer = ByteBuffer.allocateDirect(capacity)
+        val info = MediaCodec.BufferInfo()
+        var previousPresentationTimeUs = -1L
+        while (true) {
+            buffer.clear()
+            val sampleSize = source.readSampleData(buffer, 0)
+            if (sampleSize < 0) break
+            if (sampleSize > buffer.capacity()) {
+                throw IOException("An audio sample exceeds the bounded audio buffer size.")
+            }
+            val presentationTimeUs = source.sampleTime
+            if (presentationTimeUs >= 0L && presentationTimeUs >= previousPresentationTimeUs) {
+                info.set(
+                    0,
+                    sampleSize,
+                    presentationTimeUs,
+                    source.sampleFlags,
+                )
+                buffer.position(0)
+                buffer.limit(sampleSize)
+                muxer.writeSampleData(muxerTrackIndex, buffer, info)
+                previousPresentationTimeUs = presentationTimeUs
+            }
+            source.advance()
+        }
     }
 
     private fun createVideoEncoder(format: MediaFormat): MediaCodec {
@@ -377,5 +474,8 @@ class OfflineMaskProcessor(private val context: Context) {
         const val DRAIN_ABORT_JOIN_MS = 1_500L
         const val PREFERENCES_NAME = "cleanhud_preferences"
         const val KEY_HARDWARE_ENCODING = "hardware_encoding"
+        const val DEFAULT_AUDIO_BUFFER_BYTES = 512 * 1024
+        const val MIN_AUDIO_BUFFER_BYTES = 64 * 1024
+        const val MAX_AUDIO_BUFFER_BYTES = 8 * 1024 * 1024
     }
 }

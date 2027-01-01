@@ -86,6 +86,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
     private val isProcessing = mutableStateOf(false)
     private val processingProgress = mutableStateOf(0f)
     private val processedVideoUri = mutableStateOf<Uri?>(null)
+    private val audioPreservationMessage = mutableStateOf("")
     private val profilePreviewUri = mutableStateOf("")
     private val profilePreviewBitmap = mutableStateOf<ImageBitmap?>(null)
     private val previewLoadToken = AtomicInteger(0)
@@ -151,6 +152,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
                     isProcessing = isProcessing.value,
                     processingProgress = processingProgress.value,
                     processedVideoUri = processedVideoUri.value,
+                    audioPreservationMessage = audioPreservationMessage.value,
                     profilePreviewUri = profilePreviewUri.value,
                     profilePreviewImage = profilePreviewBitmap.value,
                     onStartRecording = ::requestRecordingPermission,
@@ -244,8 +246,9 @@ class MainActivity : androidx.activity.ComponentActivity() {
     private fun startOfflineProcessing(sourceUri: Uri) {
         if (isProcessing.value) return
         val selectedProfile = GameProfileStore(this).selected()
-        val masks = selectedProfile?.regions.orEmpty()
-        if (masks.isEmpty()) {
+        if (selectedProfile == null ||
+            (selectedProfile.regions.isEmpty() && selectedProfile.variants.none { it.regions.isNotEmpty() })
+        ) {
             statusMessage.value = getString(R.string.process_no_masks)
             return
         }
@@ -256,13 +259,25 @@ class MainActivity : androidx.activity.ComponentActivity() {
         isProcessing.value = true
         processingProgress.value = 0f
         processedVideoUri.value = null
+        audioPreservationMessage.value = ""
         statusMessage.value = getString(R.string.process_starting)
 
         processingExecutor.execute {
             try {
-                val result = OfflineMaskProcessor(applicationContext).process(sourceUri, masks) { progress ->
-                    mainHandler.post { processingProgress.value = progress }
-                }
+                val result = OfflineMaskProcessor(applicationContext).process(
+                    sourceUri = sourceUri,
+                    profile = selectedProfile,
+                    onProgress = { progress ->
+                        mainHandler.post { processingProgress.value = progress }
+                    },
+                    onAudioPreservation = { preserved ->
+                        mainHandler.post {
+                            audioPreservationMessage.value = getString(
+                                if (preserved) R.string.process_audio_preserved else R.string.process_audio_unavailable,
+                            )
+                        }
+                    },
+                )
                 mainHandler.post {
                     processedVideoUri.value = result
                     isProcessing.value = false
@@ -311,6 +326,7 @@ private fun CleanHudApp(
     isProcessing: Boolean,
     processingProgress: Float,
     processedVideoUri: Uri?,
+    audioPreservationMessage: String,
     profilePreviewUri: String,
     profilePreviewImage: ImageBitmap?,
     onStartRecording: () -> Unit,
@@ -335,7 +351,17 @@ private fun CleanHudApp(
     val activeProfile = profiles.firstOrNull { it.id == selectedId } ?: profiles.first()
     var profileName by remember { mutableStateOf(activeProfile.name) }
     var packageName by remember { mutableStateOf(activeProfile.packageName) }
-    var regions by remember { mutableStateOf(activeProfile.regions) }
+    val initialMetrics = context.resources.displayMetrics
+    val initialOrientation = context.resources.configuration.orientation
+    var regions by remember {
+        mutableStateOf(
+            activeProfile.resolveRegions(
+                initialMetrics.widthPixels,
+                initialMetrics.heightPixels,
+                initialOrientation,
+            ),
+        )
+    }
     var selectedStyle by remember { mutableStateOf(MaskStyle.BLUR) }
 
     fun selectProfile(profile: GameProfile) {
@@ -343,19 +369,30 @@ private fun CleanHudApp(
         selectedId = profile.id
         profileName = profile.name
         packageName = profile.packageName
-        regions = profile.regions
+        val metrics = context.resources.displayMetrics
+        regions = profile.resolveRegions(
+            metrics.widthPixels,
+            metrics.heightPixels,
+            context.resources.configuration.orientation,
+        )
         onLoadPreview(profile.previewImageUri)
     }
 
     fun saveProfile() {
         val safeName = profileName.trim().ifBlank { context.getString(R.string.unnamed_profile) }
         val safePackage = packageName.trim()
+        val metrics = context.resources.displayMetrics
         val profile = GameProfile(
             id = selectedId,
             name = safeName,
             packageName = safePackage,
             regions = regions.map { it.normalized() }.filter { it.isUsable }.take(8),
             previewImageUri = profilePreviewUri,
+            variants = activeProfile.variants,
+        ).withCurrentLayout(
+            width = metrics.widthPixels,
+            height = metrics.heightPixels,
+            orientation = context.resources.configuration.orientation,
         )
         store.save(profile)
         profiles = store.all()
@@ -426,11 +463,12 @@ private fun CleanHudApp(
                     },
                 )
                 else -> ProcessPage(
-                    regions = activeProfile.regions.size,
+                    regions = regions.size,
                     isProcessing = isProcessing,
                     progress = processingProgress,
                     outputUri = processedVideoUri,
                     statusMessage = statusMessage,
+                    audioStatus = audioPreservationMessage,
                     onSelectVideo = onSelectVideo,
                 )
             }
@@ -621,11 +659,26 @@ private fun ProfilesPage(
         )
 
         Text(stringResource(R.string.mask_style_title), fontWeight = FontWeight.SemiBold)
-        Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            FilterChip(selected = selectedStyle == MaskStyle.BLUR, onClick = { onStyleChange(MaskStyle.BLUR) }, label = { Text(stringResource(R.string.mask_style_blur)) })
-            FilterChip(selected = selectedStyle == MaskStyle.SOLID, onClick = { onStyleChange(MaskStyle.SOLID) }, label = { Text(stringResource(R.string.mask_style_solid)) })
-            FilterChip(selected = selectedStyle == MaskStyle.EDGE_RESTORE, onClick = { onStyleChange(MaskStyle.EDGE_RESTORE) }, label = { Text(stringResource(R.string.mask_style_restore)) })
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                FilterChip(selected = selectedStyle == MaskStyle.BLUR, onClick = { onStyleChange(MaskStyle.BLUR) }, label = { Text(stringResource(R.string.mask_style_blur)) })
+                FilterChip(selected = selectedStyle == MaskStyle.SOLID, onClick = { onStyleChange(MaskStyle.SOLID) }, label = { Text(stringResource(R.string.mask_style_solid)) })
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                FilterChip(selected = selectedStyle == MaskStyle.EDGE_RESTORE, onClick = { onStyleChange(MaskStyle.EDGE_RESTORE) }, label = { Text(stringResource(R.string.mask_style_restore)) })
+                FilterChip(selected = selectedStyle == MaskStyle.TEMPORAL, onClick = { onStyleChange(MaskStyle.TEMPORAL) }, label = { Text(stringResource(R.string.mask_style_temporal)) })
+            }
         }
+        Text(
+            stringResource(R.string.mask_temporal_note),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Text(
+            stringResource(R.string.profile_layout_note),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall,
+        )
 
         Text(stringResource(R.string.mask_regions_count, regions.size), fontWeight = FontWeight.SemiBold)
         regions.forEachIndexed { index, region ->
@@ -772,6 +825,7 @@ private fun ProcessPage(
     progress: Float,
     outputUri: Uri?,
     statusMessage: String,
+    audioStatus: String,
     onSelectVideo: () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -792,6 +846,9 @@ private fun ProcessPage(
                     Text(stringResource(R.string.process_progress, (progress * 100).toInt()))
                 }
                 if (statusMessage.isNotBlank()) Text(statusMessage, style = MaterialTheme.typography.bodySmall)
+                if (audioStatus.isNotBlank()) {
+                    Text(audioStatus, color = MaterialTheme.colorScheme.secondary, style = MaterialTheme.typography.bodySmall)
+                }
                 if (outputUri != null) {
                     Text(stringResource(R.string.process_output_available), color = MaterialTheme.colorScheme.primary)
                 }

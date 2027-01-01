@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.ContentValues
+import android.content.res.Configuration
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.hardware.display.DisplayManager
@@ -185,7 +186,12 @@ class ScreenRecordService : Service() {
 
         // Keep the 0-mask path direct for minimum overhead. Only create EGL/GLES
         // resources when a saved game profile actually contains HUD regions.
-        val activeMasks = GameProfileStore(this).selected()?.regions.orEmpty()
+        val profile = GameProfileStore(this).selected()
+        val activeMasks = profile?.resolveRegions(
+            width = displayMetrics.widthPixels,
+            height = displayMetrics.heightPixels,
+            orientation = resources.configuration.orientation,
+        ).orEmpty()
         if (activeMasks.isNotEmpty()) {
             maskRenderer = GlMaskRenderer(
                 outputSurface = encoderSurface ?: throw IllegalStateException("Encoder input surface is missing"),
@@ -194,6 +200,7 @@ class ScreenRecordService : Service() {
                 outputWidth = width,
                 outputHeight = height,
                 masks = activeMasks,
+                enableTemporalRestoration = false,
             )
         }
 

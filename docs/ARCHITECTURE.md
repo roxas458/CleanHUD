@@ -34,11 +34,11 @@ When the GL renderer is closed, it releases the producer Surface, SurfaceTexture
 
 OfflineMaskProcessor opens a user-selected URI with MediaExtractor, selects the video track, decodes into the renderer input Surface, and re-encodes the rendered frames into an MP4 file. It waits for the GPU to process each decoder output before releasing the next frame to the rendering stage. This provides a bounded one-frame-at-a-time path rather than an unbounded frame queue.
 
-The initial processor is video-only: it does not copy an audio track. The output is H.264 and the original source is not overwritten. HDR, variable frame rate, rotation metadata, and vendor-specific decoder behavior require further validation.
+The 0.3.0 processor attempts to copy the first compressed source audio track without re-encoding when the device MP4 muxer accepts its MediaFormat. Audio samples use a bounded direct buffer and keep their source presentation timestamps. Unsupported audio formats are reported and omitted rather than decoded silently. Multiple audio tracks are not implemented yet. The output video is H.264 and the original source is not overwritten. HDR, variable frame rate, rotation metadata, audio/video synchronization and vendor-specific decoder behavior require further validation.
 
 ## Restoration strategy
 
-The edge-fill shader is only a first visual experiment. It can hide high-contrast controls where neighboring pixels are similar, but it can smear textures and moving objects. Temporal restoration would need to analyze multiple adjacent frames in a bounded window, track scene motion, identify pixels not occluded by the HUD, and reject inconsistent samples. Heavy learned inpainting remains an optional offline feature.
+The edge-fill shader is only a first visual experiment. It can hide high-contrast controls where neighboring pixels are similar, but it can smear textures and moving objects. The 0.3.0 Temporal style is offline-only: it samples one previous output-resolution GPU frame, estimates a single median scene displacement from a 32×18 grayscale readback using block matching, and warps the previous frame into the masked region. This is a global translation prototype, not dense optical flow. It cannot reliably handle parallax, independently moving objects, scene cuts or severe occlusion. The next step is a fixed two- or three-frame history window, local motion vectors and confidence/occlusion rejection. Heavy learned inpainting remains an optional offline feature.
 
 ## Lifecycle
 
