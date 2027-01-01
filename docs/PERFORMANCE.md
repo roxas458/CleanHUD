@@ -11,10 +11,10 @@ No quantitative memory or FPS improvement is claimed until this version has been
 5. Temporal restoration with static backgrounds, camera pans, local moving objects, mask overlaps, repeated textures, hard cuts, fades and low-texture regions.
 6. Original/result preview switching, looping and page-disposal cleanup.
 7. Audio passthrough with supported AAC input, unsupported audio format, and no-audio source clips.
-6. Profile layout selection for portrait, landscape, same-aspect different resolutions, and different aspect ratios.
-7. Game switching and system-initiated projection stop.
-8. A 30-minute live soak test to detect memory growth and thermal throttling.
-9. Cancellation, low-storage failure, unsupported-codec failure, and app interruption during offline processing.
+8. Profile layout selection for portrait, landscape, same-aspect different resolutions, and different aspect ratios.
+9. Game switching and system-initiated projection stop.
+10. A 30-minute live soak test to detect memory growth and thermal throttling.
+11. Cancellation, low-storage failure, unsupported-codec failure, and app interruption during offline processing.
 
 ## Metrics
 
