@@ -2,13 +2,6 @@ name: Android Build
 
 on:
   workflow_dispatch:
-  # Temporary one-time trigger for validating the corrected SDK setup.
-  # Removed after the next run starts; normal builds remain manual only.
-  push:
-    branches:
-      - main
-    paths:
-      - .github/workflows/android-build.yml
 
 permissions:
   contents: read
