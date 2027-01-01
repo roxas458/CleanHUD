@@ -14,7 +14,7 @@ The recorder follows Android's public screen-capture contract. These requirement
 
 ## App-window vs full-display capture
 
-Android 14 introduced app-window sharing. The system chooser may let the user choose a single app or the full display. CleanHUD requests the system capture flow and respects the selection; it does not attempt to bypass the chooser or protected-window rules.
+Android 14 introduced app-window sharing. The system chooser may let the user choose a single app or the full display. The first prototype sizes its encoder from the physical display metrics and does not yet implement dynamic capture-resize callbacks. For reliable framing, choose the full display. Later work will add correct app-window resize handling. CleanHUD respects the system selection and never attempts to bypass protected-window rules.
 
 ## Restrictions
 
