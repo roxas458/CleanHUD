@@ -19,6 +19,14 @@ CleanHUD is an Android screen recorder for mobile games and ports whose virtual 
 
 On Android 8 and 9, recordings are placed in the app-specific Movies directory.
 
+## First-run recording notes
+
+1. Install the debug APK and open CleanHUD.
+2. Tap **Start screen recording** and approve Android's system capture prompt.
+3. For this first prototype, choose **Entire screen** when Android offers app-window vs full-display capture. Dynamic app-window resizing is not implemented yet.
+4. Switch to the game and play normally. Stop from the CleanHUD notification or return to the app.
+5. On Android 10+, find the MP4 in **Movies/CleanHUD**.
+
 ## Not implemented yet
 
 - In-game HUD recognition or masking.
