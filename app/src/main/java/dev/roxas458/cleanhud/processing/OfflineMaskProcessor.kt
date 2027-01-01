@@ -20,6 +20,7 @@ import dev.roxas458.cleanhud.profiles.MaskRegion
 import dev.roxas458.cleanhud.profiles.MaskStyle
 import java.io.File
 import java.io.IOException
+import java.nio.ByteBuffer
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -138,10 +139,10 @@ class OfflineMaskProcessor(private val context: Context) {
             }
 
             val target = createOutput()
-            muxer = target.first
-            outputUri = target.second
-            outputDescriptor = target.third
-            outputFile = target.fourth
+            muxer = target.muxer
+            outputUri = target.uri
+            outputDescriptor = target.descriptor
+            outputFile = target.file
 
             if (sourceAudioFormat != null && audioExtractor != null) {
                 audioMuxerTrack = runCatching {
