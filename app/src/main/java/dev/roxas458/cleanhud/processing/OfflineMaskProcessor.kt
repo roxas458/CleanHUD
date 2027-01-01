@@ -19,6 +19,7 @@ import java.io.File
 import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.max
 import kotlin.math.min
@@ -49,8 +50,10 @@ class OfflineMaskProcessor(private val context: Context) {
         var outputDescriptor: android.os.ParcelFileDescriptor? = null
         var outputUri: Uri? = null
         var outputFile: File? = null
-        var muxerStarted = false
+        val muxerStarted = AtomicBoolean(false)
+        val abortDrain = AtomicBoolean(false)
         var completed = false
+        var finalizeError: Throwable? = null
         val drainFailure = AtomicReference<Throwable?>(null)
         val drainDone = CountDownLatch(1)
         var drainThread: Thread? = null
@@ -132,7 +135,7 @@ class OfflineMaskProcessor(private val context: Context) {
                     var outputDone = false
                     var trackIndex = -1
                     var muxerRunning = false
-                    while (!outputDone) {
+                    while (!outputDone && !abortDrain.get()) {
                         val index = activeEncoder.dequeueOutputBuffer(info, CODEC_TIMEOUT_US)
                         when {
                             index == MediaCodec.INFO_TRY_AGAIN_LATER -> Unit
@@ -141,7 +144,7 @@ class OfflineMaskProcessor(private val context: Context) {
                                 trackIndex = activeMuxer.addTrack(activeEncoder.outputFormat)
                                 activeMuxer.start()
                                 muxerRunning = true
-                                synchronized(muxerLock) { muxerStarted = true }
+                                muxerStarted.set(true)
                             }
                             index >= 0 -> {
                                 val buffer = activeEncoder.getOutputBuffer(index)
@@ -227,16 +230,17 @@ class OfflineMaskProcessor(private val context: Context) {
                 "Timed out while finalizing the processed MP4."
             }
             drainFailure.get()?.let { throw IOException("Could not encode the processed video", it) }
-            synchronized(muxerLock) {
-                check(muxerStarted) { "The video encoder produced no output format." }
-            }
+            check(muxerStarted.get()) { "The video encoder produced no output format." }
             completed = true
             onProgress(1f)
         } catch (error: Throwable) {
-            outputUri?.let { runCatching { context.contentResolver.delete(it, null, null) } }
-            outputFile?.let { runCatching { it.delete() } }
             throw error
         } finally {
+            if (drainThread?.isAlive == true) {
+                abortDrain.set(true)
+                runCatching { encoder?.signalEndOfInputStream() }
+                runCatching { drainThread?.join(DRAIN_ABORT_JOIN_MS) }
+            }
             runCatching { decoder?.stop() }
             runCatching { decoder?.release() }
             runCatching { renderer?.close() }
@@ -245,14 +249,26 @@ class OfflineMaskProcessor(private val context: Context) {
             runCatching { encoderInputSurface?.release() }
             if (muxer != null) {
                 if (completed) {
-                    runCatching { muxer?.stop() }
+                    try {
+                        muxer?.stop()
+                    } catch (error: Exception) {
+                        finalizeError = error
+                        completed = false
+                        Log.e(TAG, "Could not finalize processed MP4", error)
+                    }
                 }
                 runCatching { muxer?.release() }
             }
             runCatching { outputDescriptor?.close() }
             runCatching { sourceDescriptor?.close() }
             runCatching { extractor.release() }
+            if (!completed) {
+                outputUri?.let { runCatching { context.contentResolver.delete(it, null, null) } }
+                outputFile?.let { runCatching { it.delete() } }
+            }
         }
+
+        finalizeError?.let { throw IOException("Could not finalize the processed MP4.", it) }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val uri = outputUri ?: throw IOException("Output video URI is missing")
@@ -323,6 +339,6 @@ class OfflineMaskProcessor(private val context: Context) {
         const val FRAME_TIMEOUT_MS = 5_000L
         const val ENCODER_DRAIN_TIMEOUT_SECONDS = 120L
         const val PROGRESS_INTERVAL = 5L
-        val muxerLock = Object()
+        const val DRAIN_ABORT_JOIN_MS = 1_500L
     }
 }

@@ -291,6 +291,14 @@ class GlMaskRenderer(
                 inputSurface = null
                 if (textureId != 0) GLES20.glDeleteTextures(1, intArrayOf(textureId), 0)
                 if (program != 0) GLES20.glDeleteProgram(program)
+                if (display != EGL14.EGL_NO_DISPLAY && context != EGL14.EGL_NO_CONTEXT) {
+                    EGL14.eglMakeCurrent(
+                        display,
+                        EGL14.EGL_NO_SURFACE,
+                        EGL14.EGL_NO_SURFACE,
+                        EGL14.EGL_NO_CONTEXT,
+                    )
+                }
                 if (eglSurface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, eglSurface)
                 if (context != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(display, context)
                 if (display != EGL14.EGL_NO_DISPLAY) EGL14.eglTerminate(display)
