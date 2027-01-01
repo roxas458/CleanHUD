@@ -49,7 +49,7 @@ class OfflineMaskProcessor(private val context: Context) {
         var outputDescriptor: android.os.ParcelFileDescriptor? = null
         var outputUri: Uri? = null
         var outputFile: File? = null
-        var muxerStarted = false
+        @Volatile var muxerStarted = false
         var completed = false
         val drainFailure = AtomicReference<Throwable?>(null)
         val drainDone = CountDownLatch(1)
@@ -120,8 +120,8 @@ class OfflineMaskProcessor(private val context: Context) {
             decoder.start()
             extractor.selectTrack(videoTrack)
 
-            val activeEncoder = encoder
-            val activeMuxer = muxer
+            val activeEncoder = encoder ?: throw IllegalStateException("Video encoder was not initialized")
+            val activeMuxer = muxer ?: throw IllegalStateException("Video muxer was not initialized")
             drainThread = Thread({
                 val info = MediaCodec.BufferInfo()
                 try {
@@ -167,8 +167,8 @@ class OfflineMaskProcessor(private val context: Context) {
             var inputDone = false
             var outputDone = false
             var processedFrames = 0L
-            val activeDecoder = decoder
-            val activeRenderer = renderer
+            val activeDecoder = decoder ?: throw IllegalStateException("Video decoder was not initialized")
+            val activeRenderer = renderer ?: throw IllegalStateException("GPU renderer was not initialized")
 
             while (!outputDone) {
                 drainFailure.get()?.let { throw IOException("Encoder failed during processing", it) }
