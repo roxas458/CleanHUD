@@ -1,57 +1,39 @@
 # Low-Memory Design
 
-Low overhead is a product requirement, not a last-minute optimization. CleanHUD must not promise zero resource use: screen capture and video encoding require memory, compute, and power. The engineering goal is to keep the extra cost small, predictable, measurable, and visible to the user.
+Low overhead is a product requirement, not a last-minute optimization. CleanHUD cannot promise zero memory, CPU, GPU, or battery use. Its goal is to keep extra work small, bounded, and measurable.
 
 ## Non-negotiable rules
 
-1. **No idle capture service.** No MediaProjection, polling loop, overlay, or frame worker while the user is not recording.
-2. **Hardware path first.** Prefer a device encoder and `Surface` input. Avoid routing every full-resolution frame through Kotlin or Java heap memory.
-3. **Fixed memory ceiling.** Every future queue has a documented maximum capacity. Never queue frames based on recording length.
-4. **No full-session buffering.** Write encoded output continuously. For post-processing, stream from disk in bounded chunks.
-5. **No AI in live gameplay by default.** AI restoration is an explicit, optional post-processing task.
-6. **Prompt release.** Release codec, muxer, EGL context, surfaces, virtual display, projection callbacks, and workers on every terminal path.
-7. **Adaptive degradation.** When optional processing cannot keep pace, disable it or switch to a safer recording profile; do not allow an unbounded queue to grow.
-8. **No unnecessary wake locks.** Use only when a specific, measured lifecycle requirement justifies one.
+1. No idle capture service. No MediaProjection, polling loop, overlay, or frame worker while the user is not recording.
+2. Direct path by default. With no masks in the active profile, keep the direct MediaProjection-to-codec Surface path.
+3. Hardware path first. Prefer the device encoder and avoid routing full-resolution frames through Kotlin/Java heap memory.
+4. Fixed memory ceiling. Every future queue must have a documented maximum capacity. Never queue frames based on clip length.
+5. No full-session buffering. Write encoded output continuously. Offline processing works one decoded frame at a time.
+6. AI is offline and opt-in. No heavy reconstruction model runs during gameplay.
+7. Prompt release. Release codec, muxer, EGL context, surfaces, virtual display, projection callbacks, and workers on all terminal paths.
+8. Adaptive degradation. When optional processing cannot keep pace, disable it or use a safer preset instead of growing a queue.
+9. No unnecessary wake locks. Use only when a specific, measured lifecycle requirement justifies one.
 
-## Current capture defaults
+## Current defaults
 
-| Preference | Default | Current behavior |
+| Preference | Default | Behavior |
 |---|---|---|
 | Low-memory mode | On | Caps output long edge at 1280 pixels |
 | Standard mode | Off | Allows output long edge up to 1920 pixels |
-| Frame rate | 30 FPS | Fixed target for the initial recorder |
+| Frame rate | 30 FPS | Direct/live target |
 | Hardware encoder preference | On | Selects a hardware H.264 encoder when Android exposes one |
-| Game audio | Not implemented | No microphone permission or audio processing |
-| Live HUD processing | Off | Direct recording only; masks are a later phase |
+| Live masks | Profile dependent | GPU renderer exists only when the selected profile has regions |
+| Maximum masks | 8 | Fixed shader uniform arrays |
+| Offline processing | User initiated | One decoded frame is handed to the GPU at a time |
 | AI restoration | Off | Not implemented; never runs during gameplay |
-| Background scanning | Off | No continuous app/package or screen monitoring |
+| Background scanning | Off | No Usage Access or accessibility monitoring |
 
-## Buffer policy
+## GPU costs
 
-- Encoded output is streamed to a muxer; never retained as a recording-sized byte array.
-- The current Direct Record path uses the codec-owned input surface and an encoder output-drain thread.
-- Future intermediate frame queues must have a fixed capacity. Any overflow behavior must be explicit and tested.
-- Offline restoration may use a small temporal window, but its maximum frame count must be fixed and independent of video duration.
-- Resolution changes and orientation changes must resize/reconfigure surfaces without leaking the previous allocation.
-
-## Quality vs. performance controls
-
-Future presets may expand to:
-
-- **Battery Saver:** 30 FPS, 1280-pixel long edge, hardware encoding, no live effects.
-- **Balanced:** 30 FPS, up to 1920-pixel long edge, masks only when needed.
-- **Quality:** higher resolution/bitrate when supported; show a warning that thermals and battery use can increase.
-
-The initial presets are conservative. Device-level resource use must be measured before publishing any performance claim.
+A masked live session adds a GL thread, one external texture and an EGL output Surface, plus a small shader pass per frame. A profile without masks stays on the direct recording path. The current mask shader uses a compact fixed sampling kernel; more complex blur, temporal reconstruction, and AI are intentionally not part of live recording.
 
 ## Measurement gates
 
-Before claiming that a release is lightweight, collect on representative low-, mid-, and high-tier devices:
+Before claiming the app is lightweight, collect on representative low-, mid-, and high-tier devices: App PSS/RSS while idle, direct recording, masked recording, and offline processing; CPU/GPU utilization, GL frame time, encoder latency, and dropped frames; device temperature and battery drain over a controlled interval; memory behavior in long sessions (at least 30 minutes); offline processing speed and peak memory for short and long clips.
 
-- App PSS/RSS while idle, recording, and post-processing.
-- CPU/GPU utilization and frame-processing time.
-- Dropped/duplicated frames and encoder input/output timestamps.
-- Device temperature and battery drain over a controlled interval.
-- Memory behavior in long sessions (at least 30 minutes) to detect growth/leaks.
-
-Publish device model, Android build, resolution, frame rate, codec, bitrate, and test duration with every benchmark. Do not publish a single average without describing test conditions.
+Publish device model, Android build, source resolution, output resolution, frame rate, codec, bitrate, and test duration with every benchmark. Do not publish a single average without describing test conditions.

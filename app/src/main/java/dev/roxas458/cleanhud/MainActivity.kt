@@ -6,16 +6,26 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.media.projection.MediaProjectionManager
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -23,26 +33,52 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.roxas458.cleanhud.capture.ScreenRecordService
+import dev.roxas458.cleanhud.processing.OfflineMaskProcessor
+import dev.roxas458.cleanhud.profiles.GameProfile
+import dev.roxas458.cleanhud.profiles.GameProfileStore
+import dev.roxas458.cleanhud.profiles.MaskRegion
+import dev.roxas458.cleanhud.profiles.MaskStyle
+import java.util.UUID
+import java.util.concurrent.Executors
+import kotlin.math.max
+import kotlin.math.min
 
 class MainActivity : androidx.activity.ComponentActivity() {
     private val isRecording = mutableStateOf(false)
     private val statusMessage = mutableStateOf("")
+    private val isProcessing = mutableStateOf(false)
+    private val processingProgress = mutableStateOf(0f)
+    private val processedVideoUri = mutableStateOf<Uri?>(null)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val processingExecutor = Executors.newSingleThreadExecutor()
 
     private val capturePermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
@@ -67,6 +103,10 @@ class MainActivity : androidx.activity.ComponentActivity() {
         }
     }
 
+    private val openVideoLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) startOfflineProcessing(uri)
+    }
+
     private val recorderStatusReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action != ScreenRecordService.ACTION_STATUS) return
@@ -81,12 +121,15 @@ class MainActivity : androidx.activity.ComponentActivity() {
             .getBoolean(KEY_RECORDING_ACTIVE, false)
         setContent {
             CleanHudTheme {
-                CleanHudHome(
+                CleanHudApp(
                     isRecording = isRecording.value,
                     statusMessage = statusMessage.value,
-                    preferences = getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE),
+                    isProcessing = isProcessing.value,
+                    processingProgress = processingProgress.value,
+                    processedVideoUri = processedVideoUri.value,
                     onStartRecording = ::requestRecordingPermission,
                     onStopRecording = ::stopRecording,
+                    onSelectVideo = { openVideoLauncher.launch(arrayOf("video/*")) },
                 )
             }
         }
@@ -95,7 +138,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
     override fun onStart() {
         super.onStart()
         val filter = IntentFilter(ScreenRecordService.ACTION_STATUS)
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(recorderStatusReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
         } else {
             @Suppress("DEPRECATION")
@@ -114,6 +157,11 @@ class MainActivity : androidx.activity.ComponentActivity() {
             .getBoolean(KEY_RECORDING_ACTIVE, false)
     }
 
+    override fun onDestroy() {
+        processingExecutor.shutdownNow()
+        super.onDestroy()
+    }
+
     private fun requestRecordingPermission() {
         val manager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         capturePermissionLauncher.launch(manager.createScreenCaptureIntent())
@@ -124,6 +172,45 @@ class MainActivity : androidx.activity.ComponentActivity() {
             Intent(this, ScreenRecordService::class.java)
                 .setAction(ScreenRecordService.ACTION_STOP),
         )
+    }
+
+    private fun startOfflineProcessing(sourceUri: Uri) {
+        if (isProcessing.value) return
+        val selectedProfile = GameProfileStore(this).selected()
+        val masks = selectedProfile?.regions.orEmpty()
+        if (masks.isEmpty()) {
+            statusMessage.value = getString(R.string.process_no_masks)
+            return
+        }
+
+        runCatching {
+            contentResolver.takePersistableUriPermission(sourceUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        isProcessing.value = true
+        processingProgress.value = 0f
+        processedVideoUri.value = null
+        statusMessage.value = getString(R.string.process_starting)
+
+        processingExecutor.execute {
+            try {
+                val result = OfflineMaskProcessor(applicationContext).process(sourceUri, masks) { progress ->
+                    mainHandler.post { processingProgress.value = progress }
+                }
+                mainHandler.post {
+                    processedVideoUri.value = result
+                    isProcessing.value = false
+                    statusMessage.value = getString(R.string.process_saved)
+                }
+            } catch (error: Exception) {
+                mainHandler.post {
+                    isProcessing.value = false
+                    statusMessage.value = getString(
+                        R.string.process_failed,
+                        error.localizedMessage ?: error.javaClass.simpleName,
+                    )
+                }
+            }
+        }
     }
 
     private companion object {
@@ -150,114 +237,225 @@ private fun CleanHudTheme(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun CleanHudHome(
+private fun CleanHudApp(
     isRecording: Boolean,
     statusMessage: String,
-    preferences: android.content.SharedPreferences,
+    isProcessing: Boolean,
+    processingProgress: Float,
+    processedVideoUri: Uri?,
     onStartRecording: () -> Unit,
     onStopRecording: () -> Unit,
+    onSelectVideo: () -> Unit,
 ) {
-    val lowMemory = remember { mutableStateOf(preferences.getBoolean("low_memory_mode", true)) }
-    val hardwareEncoding = remember { mutableStateOf(preferences.getBoolean("hardware_encoding", true)) }
-    val postProcessing = remember { mutableStateOf(preferences.getBoolean("post_processing", true)) }
-    val aiRestoration = remember { mutableStateOf(preferences.getBoolean("ai_restoration", false)) }
+    var page by remember { mutableStateOf(0) }
+    val context = LocalContext.current
+    val store = remember { GameProfileStore(context) }
+    val initialProfiles = remember {
+        val saved = store.all()
+        if (saved.isNotEmpty()) saved else {
+            val default = GameProfile(name = context.getString(R.string.default_profile))
+            store.save(default)
+            listOf(default)
+        }
+    }
+    var profiles by remember { mutableStateOf(initialProfiles) }
+    var selectedId by remember { mutableStateOf(store.selected()?.id ?: initialProfiles.first().id) }
+    val activeProfile = profiles.firstOrNull { it.id == selectedId } ?: profiles.first()
+    var profileName by remember { mutableStateOf(activeProfile.name) }
+    var packageName by remember { mutableStateOf(activeProfile.packageName) }
+    var regions by remember { mutableStateOf(activeProfile.regions) }
+    var selectedStyle by remember { mutableStateOf(MaskStyle.BLUR) }
+
+    fun selectProfile(profile: GameProfile) {
+        store.select(profile.id)
+        selectedId = profile.id
+        profileName = profile.name
+        packageName = profile.packageName
+        regions = profile.regions
+    }
+
+    fun saveProfile() {
+        val safeName = profileName.trim().ifBlank { context.getString(R.string.unnamed_profile) }
+        val safePackage = packageName.trim()
+        val profile = GameProfile(
+            id = selectedId,
+            name = safeName,
+            packageName = safePackage,
+            regions = regions.map { it.normalized() }.filter { it.isUsable }.take(8),
+        )
+        store.save(profile)
+        profiles = store.all()
+        selectProfile(profile)
+    }
 
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(
-            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 22.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(stringResource(R.string.app_name), fontSize = 32.sp, fontWeight = FontWeight.Bold)
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(stringResource(R.string.app_name), fontSize = 31.sp, fontWeight = FontWeight.Bold)
                 Text(stringResource(R.string.app_tagline), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
 
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(26.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            ) {
-                Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(
-                        if (isRecording) stringResource(R.string.recording_live) else stringResource(R.string.ready_badge),
-                        color = if (isRecording) Color(0xFFFF8B8B) else MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(stringResource(R.string.hero_title), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                    Text(stringResource(R.string.hero_description), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Button(
-                        modifier = Modifier.fillMaxWidth().height(54.dp),
-                        onClick = if (isRecording) onStopRecording else onStartRecording,
-                        shape = RoundedCornerShape(16.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (isRecording) Color(0xFF8B4148) else MaterialTheme.colorScheme.primary,
-                            contentColor = if (isRecording) Color.White else MaterialTheme.colorScheme.onPrimary,
-                        ),
-                    ) {
-                        Text(
-                            if (isRecording) stringResource(R.string.stop_recording) else stringResource(R.string.start_recording),
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                    if (statusMessage.isNotBlank()) {
-                        Text(statusMessage, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                    }
-                }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                NavigationChip(stringResource(R.string.tab_capture), page == 0, Modifier.weight(1f)) { page = 0 }
+                NavigationChip(stringResource(R.string.tab_profiles), page == 1, Modifier.weight(1f)) { page = 1 }
+                NavigationChip(stringResource(R.string.tab_process), page == 2, Modifier.weight(1f)) { page = 2 }
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                Text(stringResource(R.string.performance_title), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                PreferenceCard(stringResource(R.string.low_memory_title), stringResource(R.string.low_memory_description), lowMemory.value) {
-                    lowMemory.value = it
-                    preferences.edit().putBoolean("low_memory_mode", it).apply()
-                }
-                PreferenceCard(stringResource(R.string.hardware_encoding_title), stringResource(R.string.hardware_encoding_description), hardwareEncoding.value) {
-                    hardwareEncoding.value = it
-                    preferences.edit().putBoolean("hardware_encoding", it).apply()
-                }
-                PreferenceCard(stringResource(R.string.post_processing_title), stringResource(R.string.post_processing_description), postProcessing.value) {
-                    postProcessing.value = it
-                    preferences.edit().putBoolean("post_processing", it).apply()
-                }
-                PreferenceCard(stringResource(R.string.ai_title), stringResource(R.string.ai_description), aiRestoration.value) {
-                    aiRestoration.value = it
-                    preferences.edit().putBoolean("ai_restoration", it).apply()
-                }
+            when (page) {
+                0 -> CapturePage(
+                    isRecording = isRecording,
+                    statusMessage = statusMessage,
+                    selectedProfile = activeProfile,
+                    onStartRecording = { saveProfile(); onStartRecording() },
+                    onStopRecording = onStopRecording,
+                    preferences = context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE),
+                )
+                1 -> ProfilesPage(
+                    profiles = profiles,
+                    selectedId = selectedId,
+                    profileName = profileName,
+                    packageName = packageName,
+                    regions = regions,
+                    selectedStyle = selectedStyle,
+                    onSelect = ::selectProfile,
+                    onNameChange = { profileName = it },
+                    onPackageChange = { packageName = it },
+                    onStyleChange = { selectedStyle = it },
+                    onAddRegion = { region ->
+                        if (regions.size < 8) regions = regions + region
+                    },
+                    onRemoveRegion = { index -> regions = regions.toMutableList().also { it.removeAt(index) } },
+                    onSave = ::saveProfile,
+                    onNew = {
+                        val profile = GameProfile(name = context.getString(R.string.new_profile))
+                        profiles = profiles + profile
+                        selectedId = profile.id
+                        profileName = profile.name
+                        packageName = ""
+                        regions = emptyList()
+                    },
+                    onDelete = {
+                        if (profiles.size > 1) {
+                            store.delete(selectedId)
+                            profiles = store.all()
+                            selectProfile(profiles.first())
+                        }
+                    },
+                )
+                else -> ProcessPage(
+                    regions = activeProfile.regions.size,
+                    isProcessing = isProcessing,
+                    progress = processingProgress,
+                    outputUri = processedVideoUri,
+                    statusMessage = statusMessage,
+                    onSelectVideo = onSelectVideo,
+                )
             }
 
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-            ) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(stringResource(R.string.current_stage_title), fontWeight = FontWeight.SemiBold)
-                    Text(stringResource(R.string.current_stage_description), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                }
-            }
-            Text(stringResource(R.string.privacy_note), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+            Text(
+                stringResource(R.string.privacy_note),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.labelSmall,
+            )
         }
     }
 }
 
 @Composable
-private fun PreferenceCard(
-    title: String,
-    description: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
+private fun NavigationChip(label: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    FilterChip(
+        selected = selected,
+        onClick = onClick,
+        label = { Text(label, fontWeight = FontWeight.SemiBold) },
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun CapturePage(
+    isRecording: Boolean,
+    statusMessage: String,
+    selectedProfile: GameProfile,
+    onStartRecording: () -> Unit,
+    onStopRecording: () -> Unit,
+    preferences: android.content.SharedPreferences,
 ) {
+    var lowMemory by remember { mutableStateOf(preferences.getBoolean("low_memory_mode", true)) }
+    var hardwareEncoding by remember { mutableStateOf(preferences.getBoolean("hardware_encoding", true)) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(24.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        ) {
+            Column(Modifier.padding(19.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    if (isRecording) stringResource(R.string.recording_live) else stringResource(R.string.ready_badge),
+                    color = if (isRecording) Color(0xFFFF8B8B) else MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(stringResource(R.string.hero_title), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                Text(stringResource(R.string.hero_description), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    stringResource(R.string.active_game_profile, selectedProfile.name, selectedProfile.regions.size),
+                    color = MaterialTheme.colorScheme.secondary,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Button(
+                    modifier = Modifier.fillMaxWidth().height(54.dp),
+                    onClick = if (isRecording) onStopRecording else onStartRecording,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (isRecording) Color(0xFF8B4148) else MaterialTheme.colorScheme.primary,
+                        contentColor = if (isRecording) Color.White else MaterialTheme.colorScheme.onPrimary,
+                    ),
+                ) {
+                    Text(
+                        if (isRecording) stringResource(R.string.stop_recording) else stringResource(R.string.start_recording),
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                if (statusMessage.isNotBlank()) {
+                    Text(statusMessage, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+
+        Text(stringResource(R.string.performance_title), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        PreferenceCard(stringResource(R.string.low_memory_title), stringResource(R.string.low_memory_description), lowMemory) {
+            lowMemory = it
+            preferences.edit().putBoolean("low_memory_mode", it).apply()
+        }
+        PreferenceCard(stringResource(R.string.hardware_encoding_title), stringResource(R.string.hardware_encoding_description), hardwareEncoding) {
+            hardwareEncoding = it
+            preferences.edit().putBoolean("hardware_encoding", it).apply()
+        }
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+            Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text(stringResource(R.string.gpu_mask_status), fontWeight = FontWeight.SemiBold)
+                Text(stringResource(R.string.gpu_mask_status_description), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PreferenceCard(title: String, description: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 15.dp, vertical = 13.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -265,3 +463,239 @@ private fun PreferenceCard(
         }
     }
 }
+
+@Composable
+private fun ProfilesPage(
+    profiles: List<GameProfile>,
+    selectedId: String,
+    profileName: String,
+    packageName: String,
+    regions: List<MaskRegion>,
+    selectedStyle: MaskStyle,
+    onSelect: (GameProfile) -> Unit,
+    onNameChange: (String) -> Unit,
+    onPackageChange: (String) -> Unit,
+    onStyleChange: (MaskStyle) -> Unit,
+    onAddRegion: (MaskRegion) -> Unit,
+    onRemoveRegion: (Int) -> Unit,
+    onSave: () -> Unit,
+    onNew: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(stringResource(R.string.profiles_title), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Row(horizontalArrangement = Arrangement.spacedBy(7.dp), modifier = Modifier.fillMaxWidth()) {
+            profiles.forEach { profile ->
+                FilterChip(
+                    selected = selectedId == profile.id,
+                    onClick = { onSelect(profile) },
+                    label = { Text(profile.name, maxLines = 1) },
+                )
+            }
+        }
+
+        OutlinedTextField(
+            value = profileName,
+            onValueChange = onNameChange,
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text(stringResource(R.string.profile_name)) },
+            singleLine = true,
+        )
+        OutlinedTextField(
+            value = packageName,
+            onValueChange = onPackageChange,
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text(stringResource(R.string.profile_package)) },
+            placeholder = { Text("com.example.game") },
+            singleLine = true,
+        )
+
+        Text(stringResource(R.string.mask_editor_title), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Text(stringResource(R.string.mask_editor_instructions), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        MaskEditorCanvas(
+            regions = regions,
+            style = selectedStyle,
+            onRegionAdded = onAddRegion,
+        )
+
+        Text(stringResource(R.string.mask_style_title), fontWeight = FontWeight.SemiBold)
+        Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            FilterChip(selected = selectedStyle == MaskStyle.BLUR, onClick = { onStyleChange(MaskStyle.BLUR) }, label = { Text(stringResource(R.string.mask_style_blur)) })
+            FilterChip(selected = selectedStyle == MaskStyle.SOLID, onClick = { onStyleChange(MaskStyle.SOLID) }, label = { Text(stringResource(R.string.mask_style_solid)) })
+            FilterChip(selected = selectedStyle == MaskStyle.EDGE_RESTORE, onClick = { onStyleChange(MaskStyle.EDGE_RESTORE) }, label = { Text(stringResource(R.string.mask_style_restore)) })
+        }
+
+        Text(stringResource(R.string.mask_regions_count, regions.size), fontWeight = FontWeight.SemiBold)
+        regions.forEachIndexed { index, region ->
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    stringResource(
+                        R.string.mask_region_description,
+                        index + 1,
+                        (region.left * 100).toInt(),
+                        (region.top * 100).toInt(),
+                        (region.right * 100).toInt(),
+                        (region.bottom * 100).toInt(),
+                    ),
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                TextButton(onClick = { onRemoveRegion(index) }) { Text(stringResource(R.string.remove)) }
+            }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            Button(onClick = onSave, modifier = Modifier.weight(1f)) { Text(stringResource(R.string.save_profile)) }
+            TextButton(onClick = onNew) { Text(stringResource(R.string.new_profile)) }
+            TextButton(onClick = onDelete) { Text(stringResource(R.string.delete_profile)) }
+        }
+
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+            Text(
+                stringResource(R.string.mask_limit_note),
+                modifier = Modifier.padding(14.dp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+    }
+}
+
+@Composable
+private fun MaskEditorCanvas(
+    regions: List<MaskRegion>,
+    style: MaskStyle,
+    onRegionAdded: (MaskRegion) -> Unit,
+) {
+    var dragStart by remember { mutableStateOf<Offset?>(null) }
+    var dragCurrent by remember { mutableStateOf<Offset?>(null) }
+
+    Canvas(
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(16f / 9f)
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color(0xFF17232D))
+            .pointerInput(regions, style) {
+                detectDragGestures(
+                    onDragStart = {
+                        dragStart = it
+                        dragCurrent = it
+                    },
+                    onDrag = { change, _ ->
+                        dragCurrent = change.position
+                        change.consume()
+                    },
+                    onDragEnd = {
+                        val start = dragStart
+                        val end = dragCurrent
+                        if (start != null && end != null && size.width > 0 && size.height > 0) {
+                            onRegionAdded(
+                                MaskRegion(
+                                    (start.x / size.width).coerceIn(0f, 1f),
+                                    (start.y / size.height).coerceIn(0f, 1f),
+                                    (end.x / size.width).coerceIn(0f, 1f),
+                                    (end.y / size.height).coerceIn(0f, 1f),
+                                    style,
+                                ).normalized(),
+                            )
+                        }
+                        dragStart = null
+                        dragCurrent = null
+                    },
+                    onDragCancel = {
+                        dragStart = null
+                        dragCurrent = null
+                    },
+                )
+            },
+    ) {
+        drawRect(Color(0xFF17232D))
+        val gridColor = Color(0xFF29404C)
+        for (x in 1..3) {
+            val px = size.width * x / 4f
+            drawLine(gridColor, Offset(px, 0f), Offset(px, size.height), 1.dp.toPx())
+        }
+        for (y in 1..3) {
+            val py = size.height * y / 4f
+            drawLine(gridColor, Offset(0f, py), Offset(size.width, py), 1.dp.toPx())
+        }
+
+        regions.forEachIndexed { index, region ->
+            val left = region.left * size.width
+            val top = region.top * size.height
+            val width = (region.right - region.left) * size.width
+            val height = (region.bottom - region.top) * size.height
+            drawRect(
+                color = Color(0x558BE0C2),
+                topLeft = Offset(left, top),
+                size = androidx.compose.ui.geometry.Size(width, height),
+            )
+            drawRect(
+                color = Color(0xFF8BE0C2),
+                topLeft = Offset(left, top),
+                size = androidx.compose.ui.geometry.Size(width, height),
+                style = Stroke(width = 2.dp.toPx()),
+            )
+        }
+
+        val start = dragStart
+        val end = dragCurrent
+        if (start != null && end != null) {
+            drawRect(
+                color = Color(0xFFB7F1DE),
+                topLeft = Offset(min(start.x, end.x), min(start.y, end.y)),
+                size = androidx.compose.ui.geometry.Size(kotlin.math.abs(end.x - start.x), kotlin.math.abs(end.y - start.y)),
+                style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ProcessPage(
+    regions: Int,
+    isProcessing: Boolean,
+    progress: Float,
+    outputUri: Uri?,
+    statusMessage: String,
+    onSelectVideo: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(stringResource(R.string.process_title), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Column(Modifier.padding(17.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(stringResource(R.string.process_description), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(stringResource(R.string.process_active_regions, regions), color = MaterialTheme.colorScheme.secondary)
+                Button(
+                    onClick = onSelectVideo,
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !isProcessing && regions > 0,
+                ) {
+                    Text(stringResource(R.string.process_choose_video))
+                }
+                if (isProcessing) {
+                    LinearProgressIndicator(progress = { progress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+                    Text(stringResource(R.string.process_progress, (progress * 100).toInt()))
+                }
+                if (statusMessage.isNotBlank()) Text(statusMessage, style = MaterialTheme.typography.bodySmall)
+                if (outputUri != null) {
+                    Text(stringResource(R.string.process_output_available), color = MaterialTheme.colorScheme.primary)
+                }
+            }
+        }
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+            Text(
+                stringResource(R.string.process_limits),
+                modifier = Modifier.padding(15.dp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+    }
+}
+
+private const val PREFERENCES_NAME = "cleanhud_preferences"

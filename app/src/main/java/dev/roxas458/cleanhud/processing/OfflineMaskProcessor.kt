@@ -49,7 +49,7 @@ class OfflineMaskProcessor(private val context: Context) {
         var outputDescriptor: android.os.ParcelFileDescriptor? = null
         var outputUri: Uri? = null
         var outputFile: File? = null
-        @Volatile var muxerStarted = false
+        var muxerStarted = false
         var completed = false
         val drainFailure = AtomicReference<Throwable?>(null)
         val drainDone = CountDownLatch(1)
@@ -100,24 +100,28 @@ class OfflineMaskProcessor(private val context: Context) {
             outputDescriptor = target.third
             outputFile = target.fourth
 
-            encoder = MediaCodec.createEncoderByType(VIDEO_MIME)
-            encoder.configure(outputFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            encoderInputSurface = encoder.createInputSurface()
-            encoder.start()
+            val outputEncoder = MediaCodec.createEncoderByType(VIDEO_MIME)
+            encoder = outputEncoder
+            outputEncoder.configure(outputFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            val codecInputSurface = outputEncoder.createInputSurface()
+            encoderInputSurface = codecInputSurface
+            outputEncoder.start()
 
-            renderer = GlMaskRenderer(
-                outputSurface = encoderInputSurface,
+            val gpuRenderer = GlMaskRenderer(
+                outputSurface = codecInputSurface,
                 inputWidth = inputWidth,
                 inputHeight = inputHeight,
                 outputWidth = outputWidth,
                 outputHeight = outputHeight,
                 masks = masks,
             )
-            val decoderSurface = renderer.inputSurface
+            renderer = gpuRenderer
+            val decoderSurface = gpuRenderer.inputSurface
                 ?: throw IllegalStateException("GPU decoder input surface is unavailable")
-            decoder = MediaCodec.createDecoderByType(inputMime)
-            decoder.configure(inputFormat, decoderSurface, null, 0)
-            decoder.start()
+            val inputDecoder = MediaCodec.createDecoderByType(inputMime)
+            decoder = inputDecoder
+            inputDecoder.configure(inputFormat, decoderSurface, null, 0)
+            inputDecoder.start()
             extractor.selectTrack(videoTrack)
 
             val activeEncoder = encoder ?: throw IllegalStateException("Video encoder was not initialized")

@@ -2,112 +2,56 @@
 
 **Clean gameplay recordings. Real controls stay on screen.**
 
-CleanHUD is an Android screen recorder for mobile games and ports whose virtual controls are drawn directly into the game image. The player keeps using the controls normally; CleanHUD processes the captured video rather than the game's touch input.
+CleanHUD is an Android companion recorder for mobile games and ports whose virtual controls are drawn directly into the game image. Players continue using the controls normally; CleanHUD processes the captured video instead of changing game input.
 
-> **Current status — 0.1.0 development:** the first Direct Record path is implemented in source: user-approved MediaProjection capture, a foreground recording service, a Surface-to-MediaCodec H.264 path, MP4 muxing, MediaStore export on Android 10+, and a low-memory resolution preset. This first milestone does **not** remove HUD controls yet and does **not** record game audio. Build and real-device validation are still required before calling it a tested release.
+> **Current status — 0.2.0 development:** manual game profiles, a drag-to-create mask editor, live OpenGL ES masking, blur/solid/experimental edge-fill styles, and a video-only offline processing pipeline are implemented in source. Build and real-device validation are still pending. Source audio is not preserved by the first offline processor.
 
-## What works in this milestone
+## 0.2.0 — HUD Mask Engine
 
-- Explicit Android screen-capture consent for each recording session.
-- Visible foreground-service notification with a Stop action.
-- Direct capture into the encoder input Surface; no per-frame Kotlin Bitmap conversion.
-- H.264 MP4 output using a device-supported encoder.
-- Local export to Movies/CleanHUD through MediaStore on Android 10+.
-- A 1280-pixel long-edge Low-memory preset; the normal preset allows up to 1920 pixels.
-- Persistent settings and Russian/English strings.
-- Resource cleanup when the session is stopped or Android revokes projection.
+- Game profiles save up to eight normalized rectangular masks per game. Profiles are selected manually; the optional package name is metadata and is not used for background app detection.
+- Drag-to-create mask editor for a joystick, action buttons, or other HUD areas. Regions are stored relative to the frame.
+- GPU masking: when the selected profile has masks, live recording uses a MediaProjection → SurfaceTexture → OpenGL ES shader → H.264 encoder pipeline. With no masks, recording retains the direct Surface-to-codec path.
+- Mask styles: lightweight blur, solid fill, and experimental edge-guided fill.
+- Offline processing: choose a saved video and process decoded frames one at a time through the GPU renderer. The original is left untouched; a new MP4 is exported to Movies/CleanHUD.
+- Bounded memory: no clip-sized Bitmap list or unbounded raw-frame queue is created.
 
-On Android 8 and 9, recordings are placed in the app-specific Movies directory.
+### Restoration limitations
 
-## First-run recording notes
+Blur hides details but does not restore the scene behind a control. Solid fill is simple. Edge-guided fill samples around the mask boundary and stretches/blends nearby colors; it is only an experiment and can smear moving objects or complex textures. It is not AI inpainting and cannot reconstruct pixels that were never visible.
 
-1. Install the debug APK and open CleanHUD.
-2. Tap **Start screen recording** and approve Android's system capture prompt.
-3. For this first prototype, choose **Entire screen** when Android offers app-window vs full-display capture. Dynamic app-window resizing is not implemented yet.
-4. Switch to the game and play normally. Stop from the CleanHUD notification or return to the app.
-5. On Android 10+, find the MP4 in **Movies/CleanHUD**.
+The first offline processor currently exports video without the source audio track. It targets H.264 output and may not handle every HDR, variable-frame-rate, or vendor-specific codec combination. Keep CleanHUD in the foreground during offline processing.
 
-## Not implemented yet
+## Previous foundation
 
-- In-game HUD recognition or masking.
-- AI/video-inpainting restoration.
-- Game playback audio capture.
-- Per-game profiles and mask editor.
-- Engine integrations.
+- User-approved MediaProjection capture and a media-projection foreground service.
+- Hardware-accelerated H.264 encoding when available.
+- MP4 muxing and local MediaStore output.
+- Low-memory recording preset (1280-pixel long edge) and standard preset (1920-pixel long edge), both targeting 30 FPS.
+- Russian and English UI strings.
+- No root, accessibility service, analytics, ads, accounts, or network permission.
 
-The initial version is a recorder foundation, not a finished HUD-removal product.
+## Performance philosophy
 
-## Product goals
-
-- No root required. Use public Android APIs and explicit user consent.
-- Low overhead first. Prefer the device encoder and a Surface pipeline; avoid copying full-resolution frames into Kotlin or Java heap memory.
-- Bounded memory. Never keep a full recording or a duration-dependent frame queue in RAM.
-- No background watcher. Capture runs only after the user starts a session.
-- Offline by default. No accounts, analytics, ads, cloud uploads, or network permission in the initial app.
-- Honest restoration. A mask can cover controls, but it cannot reveal pixels hidden underneath them.
-
-## Recording modes
-
-| Mode | Purpose | Resource profile |
-|---|---|---|
-| Direct Record | Capture and hardware-encode the display without HUD processing. | Lowest CleanHUD processing overhead |
-| Mask Mode | Apply user-defined HUD masks in a GPU path before encoding. | Bounded GPU overhead |
-| Clean After Recording | Process a saved recording in small chunks after gameplay. | No processing load during gameplay |
-| AI Restore (optional) | Attempt temporal/inpainting reconstruction behind masked controls. | Heavy; opt-in and off by default |
-| Engine Bridge | Omit a supported game's HUD layer at render time. | Best quality where supported |
-
-CleanHUD cannot universally remove arbitrary baked-in controls perfectly from every game. When a control covers moving scenery, masking also covers that scenery. Reconstruction may improve the result but can create visual artifacts. Engine-level separation is the preferred path for supported games.
-
-## Performance design
-
-1. Use a Surface-to-MediaCodec recording path.
-2. Do not copy every frame into a Bitmap or keep raw frame arrays.
-3. Keep all future processing queues fixed and bounded.
-4. Apply simple masks in a GPU shader where practical.
-5. Keep AI restoration out of the live gameplay path.
-6. Release the codec, muxer, surfaces, virtual display, projection callbacks, and workers when recording ends.
-7. Measure memory, frame pacing, dropped frames, temperature, and battery drain on real devices.
-
-The Low-memory preset caps the encoded long edge at 1280 pixels; the standard preset caps it at 1920 pixels. Both use a 30 FPS target. These are conservative defaults, not a promise of zero resource use or identical behavior on all Android devices.
-
-## Technology
-
-- Kotlin and Jetpack Compose + Material 3
-- Android Gradle Plugin 9.4.0 / Gradle 9.6.0
-- Android SDK: min API 26, target API 36, compile API 37
-- Android MediaProjection, MediaCodec, and MediaMuxer
-- MediaStore on Android 10+
-
-The project intentionally starts without a heavyweight computer-vision or AI dependency.
+CleanHUD does not promise zero memory, CPU, GPU, or battery use. Screen capture, OpenGL compositing, video decode, and encoding necessarily consume resources. The design keeps the direct path when no masks are configured, creates the GL path only when required, streams frames instead of accumulating them, and keeps restoration out of the gameplay path. Real device measurements are required before making quantitative performance claims.
 
 ## Build
 
-Open the project in Android Studio with JDK 17+ and Android SDK Platform 37 installed. Sync Gradle and build the app debug variant. A Gradle wrapper is not included in the initial project package; use a compatible local Gradle 9.6.0 installation or generate the wrapper:
+Open the project in Android Studio with JDK 17+ and Android SDK Platform 37 installed. Sync Gradle and build the app debug variant. Generate a wrapper from a local Gradle 9.6.0 installation if needed:
 
-```powershell
-gradle wrapper --gradle-version 9.6.0
-.\gradlew.bat :app:assembleDebug
-```
+    gradle wrapper --gradle-version 9.6.0
+    .\gradlew.bat :app:assembleDebug
 
-GitHub Actions are intentionally not configured to build automatically. A successful build has not yet been verified in this environment because no Android SDK/Gradle installation is available here.
+GitHub Actions are intentionally not configured to build automatically. This source update has not yet been compiled or runtime-tested in this environment because no Android SDK/Gradle installation is available.
 
-## Roadmap
+## Documentation
 
-- [x] Define product scope and low-memory principles.
-- [x] Create the Android app shell and persistent performance settings.
-- [x] Implement the MediaProjection consent and foreground-service flow.
-- [x] Implement direct H.264 MP4 screen recording via a codec input Surface.
-- [ ] Validate start/stop, rotation, app-switching, and long sessions on physical devices.
-- [ ] Add audio capture with Android playback-capture compatibility checks.
-- [ ] Add a manual HUD mask editor and per-game profiles.
-- [ ] Add GPU-side mask compositing.
-- [ ] Add offline, chunked temporal restoration as an optional experiment.
-- [ ] Add a repeatable device benchmark suite.
-
-## Privacy and permissions
-
-The app requests only the foreground-service permissions required by MediaProjection. Each capture session requires the Android system consent dialog. Capture is not started on boot and no accessibility service is used. Video is stored locally. Some apps may block capture or playback audio; CleanHUD respects Android and app-level restrictions.
+- Architecture: docs/ARCHITECTURE.md
+- Low-memory design: docs/LOW_MEMORY_DESIGN.md
+- Performance test plan: docs/PERFORMANCE.md
+- Android platform requirements: docs/PLATFORM_REQUIREMENTS.md
+- Mask formats and restoration experiments: docs/MASKS_AND_RESTORATION.md
+- Roadmap: docs/ROADMAP.md
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See LICENSE.

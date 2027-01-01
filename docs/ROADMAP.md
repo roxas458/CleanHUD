@@ -16,27 +16,33 @@
 - [ ] Verify output compatibility across vendor H.264 encoders.
 - [ ] Add optional game playback audio capture where Android policy and source-app usage allow it.
 
-## Phase 2 — Manual HUD masking
+## Phase 2 — HUD Mask Engine
 
-- [ ] Add a game profile library.
-- [ ] Add a mask editor with drag/resize controls.
-- [ ] Support multiple regions and normalized coordinates per resolution.
-- [ ] Composite masks in a GPU shader before encoding.
-- [ ] Add a clear warning/preview explaining that covered pixels are lost.
+- [x] Add local game profiles with normalized mask coordinates.
+- [x] Add manual drag-to-create rectangular mask editor.
+- [x] Add blur, solid-fill, and experimental edge-fill mask styles.
+- [x] Add live OpenGL ES compositing when a profile contains masks.
+- [x] Preserve the direct encoder path when no masks are configured.
+- [x] Add offline video-only processing using a bounded GPU frame pipeline.
+- [ ] Add profile import/export and package-name validation.
+- [ ] Test live masked recording across aspect ratios, rotations, and refresh rates.
+- [ ] Test offline processing with AVC, HEVC, HDR, and variable-frame-rate samples.
+- [ ] Preserve source audio through a bounded audio-track passthrough pipeline.
 
-## Phase 3 — Performance hardening
+## Phase 3 — Restoration and quality
+
+- [x] Prototype edge-guided color fill at mask boundaries.
+- [ ] Experiment with temporal background reconstruction for static HUD regions.
+- [ ] Compare restoration quality against unmasked scene movement.
+- [ ] Add side-by-side previews and a clear artifact warning.
+- [ ] Keep heavy AI models optional and post-recording only.
+
+## Phase 4 — Performance hardening
 
 - [ ] Add bounded back-pressure and explicit overload behavior.
 - [ ] Profile PSS, CPU/GPU, encoder latency, thermal state, and battery.
-- [ ] Test long sessions and lifecycle interruption paths.
+- [ ] Test long live sessions and long offline clips.
 - [ ] Add device-specific fallbacks where necessary.
-
-## Phase 4 — Offline restoration
-
-- [ ] Prototype temporal background reconstruction for static HUD regions.
-- [ ] Process clips in bounded chunks.
-- [ ] Make restoration opt-in and show artifacts/quality trade-offs.
-- [ ] Keep heavy models optional and avoid bundling them in the base APK.
 
 ## Phase 5 — Engine integrations
 
