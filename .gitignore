@@ -1,0 +1,28 @@
+# Android / Gradle
+.gradle/
+**/build/
+local.properties
+.externalNativeBuild/
+.cxx/
+
+# IDE
+.idea/
+*.iml
+.DS_Store
+
+# Signing / secrets
+*.jks
+*.keystore
+keystore.properties
+.env
+
+# Recordings and generated media
+*.mp4
+*.mkv
+*.webm
+*.mov
+*.h264
+*.aac
+
+# Logs
+*.log
