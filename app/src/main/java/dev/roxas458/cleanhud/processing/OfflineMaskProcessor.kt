@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
+import android.media.MediaCodecList
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
@@ -103,7 +104,7 @@ class OfflineMaskProcessor(private val context: Context) {
             outputDescriptor = target.third
             outputFile = target.fourth
 
-            val outputEncoder = MediaCodec.createEncoderByType(VIDEO_MIME)
+            val outputEncoder = createVideoEncoder(outputFormat)
             encoder = outputEncoder
             outputEncoder.configure(outputFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             val codecInputSurface = outputEncoder.createInputSurface()
@@ -281,6 +282,40 @@ class OfflineMaskProcessor(private val context: Context) {
         return Uri.fromFile(file)
     }
 
+    private fun createVideoEncoder(format: MediaFormat): MediaCodec {
+        val mime = format.getString(MediaFormat.KEY_MIME) ?: VIDEO_MIME
+        val preferHardware = context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_HARDWARE_ENCODING, true)
+        val candidates = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { info ->
+            if (!info.isEncoder || info.supportedTypes.none { it.equals(mime, ignoreCase = true) }) {
+                false
+            } else {
+                runCatching {
+                    info.getCapabilitiesForType(mime).colorFormats.contains(
+                        MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface,
+                    )
+                }.getOrDefault(false)
+            }
+        }
+        val selected = if (preferHardware && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            candidates.firstOrNull { it.isHardwareAccelerated } ?: candidates.firstOrNull()
+        } else if (preferHardware) {
+            candidates.firstOrNull { !looksLikeSoftwareCodec(it.name) } ?: candidates.firstOrNull()
+        } else {
+            candidates.firstOrNull()
+        }
+        return if (selected != null) {
+            MediaCodec.createByCodecName(selected.name)
+        } else {
+            MediaCodec.createEncoderByType(mime)
+        }
+    }
+
+    private fun looksLikeSoftwareCodec(name: String): Boolean {
+        val value = name.lowercase(java.util.Locale.ROOT)
+        return value.startsWith("omx.google.") || value.startsWith("c2.android.") || value.contains("software")
+    }
+
     private fun createOutput(): OutputTarget {
         val filename = "CleanHUD_Cleaned_${System.currentTimeMillis()}.mp4"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -340,5 +375,7 @@ class OfflineMaskProcessor(private val context: Context) {
         const val ENCODER_DRAIN_TIMEOUT_SECONDS = 120L
         const val PROGRESS_INTERVAL = 5L
         const val DRAIN_ABORT_JOIN_MS = 1_500L
+        const val PREFERENCES_NAME = "cleanhud_preferences"
+        const val KEY_HARDWARE_ENCODING = "hardware_encoding"
     }
 }
