@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.0 — Local Optical Flow & Multi-frame Restoration (development)
+
+- Replaced the global scene-shift estimate with an 8×5 sparse local block-matched motion field and per-vector confidence.
+- Increased the analysis plane to 64×36 and reused bounded readback/luma buffers.
+- Added a three-slot GPU texture ring for two previous frames plus the current write slot, with 70%-scale history textures and a documented memory ceiling.
+- Estimated motion independently against both retained frames and added confidence-based candidate selection / temporal deghosting.
+- Added projected-mask overlap rejection, out-of-frame rejection and hard scene-cut history reset.
+- Retained edge-guided fallback when temporal evidence is weak or inconsistent.
+- Added a switchable original-vs-cleaned video preview after processing.
+- Added unit tests for local motion differences, low-texture rejection, scene cuts and shader vector packing.
+- Android compilation, APK packaging and physical-device visual/performance validation remain pending.
+
 ## 0.3.0 — Temporal HUD Reconstruction & Audio Preservation (development)
 
 - Added a low-resolution grayscale block-matching motion estimator with robust median global displacement.

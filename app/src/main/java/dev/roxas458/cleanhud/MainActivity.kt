@@ -14,6 +14,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.widget.VideoView
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
@@ -47,6 +48,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,6 +65,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
@@ -87,6 +90,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
     private val processingProgress = mutableStateOf(0f)
     private val processedVideoUri = mutableStateOf<Uri?>(null)
     private val audioPreservationMessage = mutableStateOf("")
+    private val sourceVideoUri = mutableStateOf<Uri?>(null)
     private val profilePreviewUri = mutableStateOf("")
     private val profilePreviewBitmap = mutableStateOf<ImageBitmap?>(null)
     private val previewLoadToken = AtomicInteger(0)
@@ -153,6 +157,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
                     processingProgress = processingProgress.value,
                     processedVideoUri = processedVideoUri.value,
                     audioPreservationMessage = audioPreservationMessage.value,
+                    sourceVideoUri = sourceVideoUri.value,
                     profilePreviewUri = profilePreviewUri.value,
                     profilePreviewImage = profilePreviewBitmap.value,
                     onStartRecording = ::requestRecordingPermission,
@@ -260,6 +265,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
         processingProgress.value = 0f
         processedVideoUri.value = null
         audioPreservationMessage.value = ""
+        sourceVideoUri.value = sourceUri
         statusMessage.value = getString(R.string.process_starting)
 
         processingExecutor.execute {
@@ -327,6 +333,7 @@ private fun CleanHudApp(
     processingProgress: Float,
     processedVideoUri: Uri?,
     audioPreservationMessage: String,
+    sourceVideoUri: Uri?,
     profilePreviewUri: String,
     profilePreviewImage: ImageBitmap?,
     onStartRecording: () -> Unit,
@@ -469,6 +476,7 @@ private fun CleanHudApp(
                     outputUri = processedVideoUri,
                     statusMessage = statusMessage,
                     audioStatus = audioPreservationMessage,
+                    sourceUri = sourceVideoUri,
                     onSelectVideo = onSelectVideo,
                 )
             }
@@ -826,8 +834,17 @@ private fun ProcessPage(
     outputUri: Uri?,
     statusMessage: String,
     audioStatus: String,
+    sourceUri: Uri?,
     onSelectVideo: () -> Unit,
 ) {
+    var showOriginal by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val previewView = remember { VideoView(context) }
+    DisposableEffect(previewView) {
+        onDispose { previewView.stopPlayback() }
+    }
+    val previewUri = if (showOriginal) sourceUri else outputUri
+
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(stringResource(R.string.process_title), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
@@ -851,6 +868,47 @@ private fun ProcessPage(
                 }
                 if (outputUri != null) {
                     Text(stringResource(R.string.process_output_available), color = MaterialTheme.colorScheme.primary)
+                    if (sourceUri != null) {
+                        Text(stringResource(R.string.process_compare_title), fontWeight = FontWeight.SemiBold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = !showOriginal,
+                                onClick = { showOriginal = false },
+                                label = { Text(stringResource(R.string.process_compare_cleaned)) },
+                            )
+                            FilterChip(
+                                selected = showOriginal,
+                                onClick = { showOriginal = true },
+                                label = { Text(stringResource(R.string.process_compare_original)) },
+                            )
+                        }
+                        Text(
+                            stringResource(R.string.process_compare_note),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        if (previewUri != null) {
+                            AndroidView(
+                                factory = { previewView },
+                                modifier = Modifier.fillMaxWidth().height(220.dp),
+                                update = { view ->
+                                    view.setOnClickListener {
+                                        if (view.isPlaying) view.pause() else view.start()
+                                    }
+                                    val uriKey = previewUri.toString()
+                                    if (view.tag as? String != uriKey) {
+                                        view.stopPlayback()
+                                        view.tag = uriKey
+                                        view.setOnPreparedListener { player ->
+                                            player.isLooping = true
+                                            view.start()
+                                        }
+                                        view.setVideoURI(previewUri)
+                                    }
+                                },
+                            )
+                        }
+                    }
                 }
             }
         }

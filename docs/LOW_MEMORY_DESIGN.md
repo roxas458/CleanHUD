@@ -25,14 +25,14 @@ Low overhead is a product requirement, not a last-minute optimization. CleanHUD 
 | Live masks | Profile dependent | GPU renderer exists only when the selected profile has regions |
 | Maximum masks | 8 | Fixed shader uniform arrays |
 | Offline processing | User initiated | One decoded frame is handed to the GPU at a time |
-| Temporal reconstruction | Off unless a Temporal mask is selected for offline processing | One previous output-resolution GPU texture (output long edge capped at 1920 px) plus a 32×18 grayscale analysis buffer |
+| Temporal reconstruction | Off unless a Temporal mask is selected for offline processing | Three rotating 70%-scale RGBA textures for two previous frames plus the current write slot (approximately 11.6 MiB combined at 1920×1080), plus a 64×36 analysis target and three tiny luma planes |
 | Editor screenshot | User supplied | Decoded off the UI thread and downscaled to a maximum 960-pixel long edge |
 | AI restoration | Off | Not implemented; never runs during gameplay |
 | Background scanning | Off | No Usage Access or accessibility monitoring |
 
 ## GPU costs
 
-A masked live session adds a GL thread, one external texture and an EGL output Surface, plus a small shader pass per frame. A profile without masks stays on the direct recording path. The current mask shader uses a compact fixed sampling kernel. Temporal analysis is deliberately disabled in live recording; offline Temporal mode adds one previous output-resolution RGBA texture (approximately 8 MiB at 1920×1080; smaller for Low-memory output), a 32×18 grayscale readback and a small block-matching pass. The previous-frame texture is released after processing. Dense optical flow and AI are not part of live recording.
+A masked live session adds a GL thread, one external texture and an EGL output Surface, plus a small shader pass per frame. A profile without masks stays on the direct recording path. The current mask shader uses a compact fixed sampling kernel. Temporal analysis is deliberately disabled in live recording; offline Temporal mode adds three 70%-scale RGBA history textures (approximately 11.6 MiB combined at 1920×1080, smaller for Low-memory output), a 64×36 grayscale readback, three tiny luma planes and a bounded 8×5 local block-matching pass. All three history textures are released when offline processing closes. Dense per-pixel optical flow and AI are not part of live recording. The 0.4.0 local-flow prototype is sparse, runs only during offline processing and is not yet performance-validated.
 
 ## Measurement gates
 

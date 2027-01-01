@@ -4,8 +4,8 @@
 
 **Repository:** https://github.com/roxas458/CleanHUD  
 **Platform:** Android 8.0+ (API 26), Kotlin, Jetpack Compose, Android MediaProjection / MediaCodec / MediaMuxer, OpenGL ES 2.0  
-**Current development target:** 0.3.0 — Temporal HUD Reconstruction & Audio Preservation  
-**Release status:** Source implementation in progress; compilation and physical-device validation are not yet confirmed.  
+**Current development target:** 0.4.0 — Local Optical Flow & Multi-frame Restoration  
+**Release status:** 0.4.0 source implementation committed; Android compilation, APK packaging and physical-device validation remain pending.  
 **Build policy:** No automatic GitHub Actions builds unless explicitly requested.
 
 ## Product goal
@@ -137,15 +137,40 @@ The product aims to produce clean gameplay footage by masking embedded touch con
 - [ ] Verify long offline clips do not cause duration-dependent memory growth.
 - [ ] Record benchmark methodology and real measurements before claiming performance improvements.
 
-## Milestone 0.4.0 — Advanced Restoration Quality (planned)
+## Milestone 0.4.0 — Local Optical Flow & Multi-frame Restoration
 
-- [ ] Local motion vectors and optical-flow refinement.
-- [ ] Multi-frame reconstruction with confidence and occlusion masks.
-- [ ] Scene-cut detection and automatic restoration reset.
-- [ ] Better sampling from frames before/after a HUD overlap.
-- [ ] Temporal deghosting and artifact reduction.
-- [ ] Optional AI inpainting model as an offline add-on only; never bundle a large model in the base app by default.
-- [ ] Restoration preview with before/after comparison and adjustable strength.
+**Goal:** Improve masked regions by using locally moving scene information from a fixed temporal window, while preventing stale-frame copying across occlusions and scene cuts.
+
+### Source implementation
+
+- [x] Increase the grayscale analysis image to 64×36 and retain a reusable readback buffer.
+- [x] Replace one global displacement with an 8×5 sparse local motion field. Each block performs bounded 5×5 patch matching over a ±6-pixel search window.
+- [x] Calculate local confidence from patch error, texture variance and best/second-best match separation; reject flat or ambiguous blocks.
+- [x] Estimate separate motion fields against the newest and second-newest reference frames.
+- [x] Keep a fixed three-slot GPU texture ring: the current frame plus two preceding frames. The ring never grows with clip duration.
+- [x] Downscale history textures to 70% of output width/height; at 1920×1080 output, the three RGBA slots use approximately 11.6 MiB combined.
+- [x] Interpolate local vectors in the shader and warp each history sample independently for moving regions.
+- [x] Reject history coordinates that fall outside the frame or inside any configured HUD mask.
+- [x] Detect hard scene cuts from downsampled luma change and clear temporal history before restoring the new scene.
+- [x] Compare the two temporal candidates: blend when they agree and prefer the more reliable sample when they diverge.
+- [x] Fall back to edge-guided restoration when local confidence, visibility or history is insufficient.
+- [x] Add an original/result video preview with a switch between the selected source clip and the exported CleanHUD file.
+- [x] Keep temporal processing offline-only; live gameplay retains the low-overhead renderer path.
+
+### Algorithm boundary
+
+The current flow is **sparse local block-matched optical flow**, not dense per-pixel Lucas–Kanade/Farneback flow and not a learned video-inpainting model. It can follow different motions in separate image regions, but each vector still represents a small patch. Fine object boundaries, fast deformation, large displacement beyond the search window, repeated textures, severe occlusion and camera cuts may remain difficult. Scene-cut detection is a bounded luma heuristic, not a semantic scene classifier. Restoration is best-effort and must not be described as exact recovery of hidden pixels.
+
+### Validation and next work
+
+- [x] Add unit coverage for opposing local motion, first-frame confidence, low-texture rejection, scene cuts and shader-vector normalization.
+- [ ] Run :app:testDebugUnitTest and :app:assembleDebug on an Android SDK-equipped environment.
+- [ ] Test camera pans, parallax, independently moving objects, HUD overlap, motion blur and hard cuts on recorded mobile-port footage.
+- [ ] Compare output against ground-truth frames and inspect ghosting / edge artifacts.
+- [ ] Benchmark readback stalls, shader time, GL memory and offline frames/second on low-, mid- and high-tier devices.
+- [ ] Tune history scale, flow grid and confidence thresholds from measured results rather than assumptions.
+- [ ] Consider a future optional multi-directional/future-frame pass only if bounded buffering and synchronization can be justified.
+- [ ] Keep AI inpainting optional and offline-only; do not bundle a large model in the base app by default.
 
 ## Milestone 0.5.0 — Profiles, Compatibility & UX (planned)
 
@@ -172,11 +197,11 @@ The product aims to produce clean gameplay footage by masking embedded touch con
 When continuing this project in another chat:
 
 1. Read this root ROADMAP.md first, then README.md and docs/ARCHITECTURE.md.
-2. Treat 0.3.0 as the current development milestone.
+2. Treat 0.4.0 as the current development milestone and use docs/TEMPORAL_RECONSTRUCTION.md for the current algorithm limits.
 3. Confirm the latest main commit before editing; do not assume earlier chat SHAs are current.
 4. Keep GitHub Actions disabled unless the user explicitly asks for a build workflow.
 5. Do not mark a feature tested merely because source code was committed.
-6. Prioritize compilation and physical-device validation before expanding the temporal algorithm.
+6. First compile the 0.4.0 branch and validate comparison preview, temporal history reset, audio sync and device GPU limits before expanding the algorithm.
 7. Keep this roadmap and docs/ROADMAP.md synchronized after every substantial milestone.
 
 ## Release principle

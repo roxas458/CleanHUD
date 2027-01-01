@@ -70,7 +70,7 @@
     <string name="process_failed">Could not process video: %1$s</string>
     <string name="process_no_masks">Add and save at least one mask in the game profile first.</string>
     <string name="process_output_available">Processed MP4 saved. The source file was not changed.</string>
-    <string name="process_limits">Processing runs after recording and uses a bounded frame buffer. The first temporal mode estimates global scene shift from a downscaled grayscale frame and keeps one previous frame on the GPU. This is an initial method, not dense optical flow; complex motion can still cause artifacts. HDR, unusual codecs, and all frame-rate combinations need further validation.</string>
+    <string name="process_limits">Processing runs after recording and uses a bounded frame buffer. An 8×5 local motion field is estimated from a 64×36 grayscale image and restoration can sample two previous frames. Three rotating GPU textures use about 11.6 MiB at 1920×1080 output before driver overhead. Weak motion, mask overlap or invalid history coordinates fall back to edge fill. This is sparse block-matched optical flow, not dense per-pixel flow; fast objects, parallax and complex occlusion can still cause artifacts. A scene cut resets temporal history. The original clip can be compared with the processed result. HDR, unusual codecs and audio synchronization need separate validation.</string>
     <string name="mask_preview_missing">No game screenshot selected. You can still draw masks on the grid.</string>
     <string name="mask_preview_loaded">Screenshot loaded and downscaled for the editor.</string>
     <string name="mask_import_screenshot">Choose screenshot</string>
@@ -80,4 +80,8 @@
     <string name="profile_layout_note">Saving creates a layout variant for the current resolution and orientation. Rotate the phone and save again to create a separate layout for the other orientation.</string>
     <string name="process_audio_preserved">The original audio track was preserved without re-encoding.</string>
     <string name="process_audio_unavailable">The source has no audio track, or its format is not supported by this device's MP4 muxer.</string>
+    <string name="process_compare_title">Original vs. cleaned video</string>
+    <string name="process_compare_original">Original</string>
+    <string name="process_compare_cleaned">CleanHUD result</string>
+    <string name="process_compare_note">Tap the video to pause or resume playback.</string>
 </resources>

@@ -1,50 +1,61 @@
-# Temporal Reconstruction — 0.3.0
+# Temporal Reconstruction — 0.4.0
 
-## Current prototype
+## Current pipeline
 
-The first Temporal mask mode is intentionally modest and offline-only.
+Temporal restoration runs only after a user selects a source video and a profile containing at least one Temporal mask. Live recording does not perform optical-flow readback or keep temporal history.
 
-1. The video decoder sends one frame at a time to the GPU through a SurfaceTexture.
-2. OpenGL renders a 32×18 analysis image into a small framebuffer.
-3. A 2.3 KiB RGBA buffer is read back and converted to a 576-byte grayscale plane.
-4. Block matching searches a bounded ±4-pixel neighbourhood across small image patches.
-5. The median accepted displacement becomes a global scene-motion estimate.
-6. The current frame is rendered through the mask shader. Inside a Temporal mask, the shader samples the previous output-resolution GPU history texture at the motion-adjusted coordinate.
-7. The current frame is copied into the history texture for the next iteration.
+1. MediaCodec decodes one source frame to the renderer's SurfaceTexture.
+2. OpenGL creates a small 64×36 analysis image; a reusable 9,216-byte RGBA readback buffer is converted into one of three reusable 2,304-byte grayscale planes.
+3. The estimator independently matches an 8×5 grid of local 5×5 image patches. Each block searches a bounded ±6-pixel displacement window.
+4. Every local vector receives a confidence score based on photometric error, texture variance and best/second-best match separation. Flat or ambiguous patches contribute no reliable vector.
+5. The current frame is compared with the latest and second-latest grayscale frames. The renderer creates two independent motion fields rather than multiplying a single vector by two.
+6. The shader interpolates local vectors across the mask and warps samples from the two previous GPU frames. A sample is rejected when its mapped coordinate is outside the frame, falls inside any configured HUD mask, or its motion confidence is too low.
+7. When both candidate samples are valid and visually consistent, the shader blends them with greater weight on the nearer frame. When they disagree, it selects the stronger local match rather than blending a likely ghost.
+8. If no temporal sample passes the guards, the renderer uses the existing edge-guided fallback.
+9. A hard-cut heuristic compares downsampled luma change and resets all history references before the new scene is used for reconstruction.
 
-The temporal resources are created only when the user selected a Temporal mask and the offline processor enabled temporal reconstruction. Live recording passes enableTemporalRestoration=false; Temporal masks fall back to edge-guided fill during live recording.
+The GPU history uses a three-slot texture ring: the current frame is written into a free slot after output rendering, while the other two slots retain the preceding frames. This avoids copying old history textures between slots and never allocates memory based on clip duration.
 
-## Memory and performance
+## Local motion model: what it is and is not
 
-- One previous-frame RGBA texture at output dimensions. The offline output is capped at 1920 pixels on the long edge; at 1920×1080 the history texture is approximately 7.9 MiB before implementation overhead.
-- One 32×18 RGBA analysis texture (2,304 bytes).
-- One reusable 32×18 RGBA direct readback buffer.
-- One 32×18 grayscale previous-frame plane.
-- A fixed number of block-matching vectors and small temporary lists.
-- No full-resolution CPU Bitmap copy and no recording-length frame queue.
+The 8×5 field is **sparse local block-matched optical flow**. It is materially different from the 0.3.0 global median shift: a moving object and the background can receive different displacement estimates. The shader interpolates those grid vectors for masked pixels.
 
-The GL readback can stall the graphics pipeline. This mode is therefore intended for offline processing, where longer processing time is preferable to gameplay frame loss.
+It is not dense per-pixel optical flow, a semantic occlusion network, or a learned video-inpainting model. Each vector describes a small patch, and the 64×36 analysis scale limits the smallest detail that can be tracked. The bounded search window can miss fast motion. Repeated textures, very low-texture scenes, thin object boundaries, severe occlusion, motion blur, deformation and complex parallax can still produce incorrect or unavailable vectors.
 
-## Quality limits
+The scene-cut detector is a conservative luma heuristic: it samples the analysis plane and declares a cut only when mean absolute luma change is high and the fraction of nearly unchanged samples is low. It is not a semantic classifier; flashes, fades and unusual effects require real-clip testing.
 
-The estimator outputs one global translation vector. It does not produce dense or per-block optical flow. The shader also rejects samples whose previous-frame source coordinate falls inside a configured mask, and uses edge fill when confidence is below the initial threshold. This avoids copying the same static button from the history frame, but also means that only pixels exposed by camera/scene motion can contribute. It cannot reliably model:
-- Parallax and depth-dependent motion.
-- Independent moving objects.
-- Scene cuts or camera teleports.
-- Occlusion/disocclusion at mask boundaries.
-- Rapid motion blur or large deformation.
+The mask-overlap guard checks whether a projected historical coordinate falls inside a configured mask. The two-frame disagreement test helps reject some stale or occluded candidates, but it does not prove geometric visibility. Restoration remains best-effort: pixels hidden by the HUD are not guaranteed to be recovered exactly.
 
-For these conditions, Temporal mode may produce ghosting or copy stale pixels. Use Blur, Solid or Edge Restore when temporal evidence is unreliable.
+## Memory and GPU work
 
-## Next implementation steps
+For the maximum offline output size of 1920×1080:
 
-- Replace global shift with a small local motion field and confidence score.
-- Keep a fixed two- or three-frame history window, never a duration-dependent queue.
-- Detect scene cuts and reset the history.
-- Reject pixels that are occluded or inconsistent across frames.
-- Compare each candidate frame against a confidence threshold before filling a mask.
-- Add a preview and strength slider; keep AI inpainting optional and offline-only.
+- Three RGBA history textures are each allocated at 70% width and height: 1344×756.
+- Combined history allocation is approximately 12,192,768 bytes (11.6 MiB), excluding driver/framebuffer overhead.
+- The analysis target is 64×36 RGBA (9,216 bytes).
+- The reusable CPU readback is 9,216 bytes.
+- Three luma planes use 6,912 bytes total.
+- Local-flow uniforms contain two 8×5 grids of vec4 values; their CPU-side arrays are reused.
+- No full-resolution CPU Bitmap is created and no frame queue grows with video duration.
 
-## Validation
+At smaller output resolutions, history texture memory falls with the square of the output scale. The 70% scale is a compromise: it bounds memory while retaining more detail than a half-resolution history. Sampling history at output size uses GPU linear filtering, so some softness is expected.
 
-Use controlled clips with known translation, parallax, independently moving subjects, scene cuts and static backgrounds. Compare against the original unmasked frame wherever ground truth exists. Publish the exact source clip, output settings and device used. Do not describe the prototype as dense optical flow or AI inpainting.
+The per-frame glReadPixels remains a synchronization point and may stall the GPU. Temporal mode therefore stays offline-only. The ring avoids full-frame history copies between textures, but no latency or battery improvement is claimed until it is benchmarked on actual phones.
+
+## Comparison preview
+
+After a successful export, the processing page can switch one VideoView between the original selected source and the cleaned result. Only one preview is active at a time; it loops for visual comparison and stops when the processing page is disposed. This is a review aid, not a frame-accurate synchronized A/B comparator.
+
+## Validation matrix
+
+Use source clips with:
+
+- Static scenes and a moving camera.
+- Independent moving characters, vehicles and background animation.
+- Objects entering and leaving behind a masked control.
+- HUD elements over detailed textures and over low-texture skies/walls.
+- Repeated patterns, foliage, thin geometry and particle effects.
+- Hard scene cuts, flashes, fades and camera teleports.
+- Fast pans, motion blur and frame-rate variation.
+
+Where an original unmasked reference exists, compare the reconstructed region against the actual frame. Inspect ghost trails, soft edges, incorrect object motion and stale HUD pixels. Record phone model, Android version, GPU, source/output resolution, codec and processing speed. Do not equate unit tests or synthetic translations with proof of visual quality on game footage.

@@ -10,7 +10,7 @@ import android.os.HandlerThread
 import android.view.Surface
 import dev.roxas458.cleanhud.profiles.MaskRegion
 import dev.roxas458.cleanhud.profiles.MaskStyle
-import dev.roxas458.cleanhud.processing.MotionEstimate
+import dev.roxas458.cleanhud.processing.MotionField
 import dev.roxas458.cleanhud.processing.TemporalMotionEstimator
 import java.io.Closeable
 import java.nio.ByteBuffer
@@ -47,24 +47,35 @@ class GlMaskRenderer(
     private var context = EGL14.EGL_NO_CONTEXT
     private var eglSurface = EGL14.EGL_NO_SURFACE
     private var textureId = 0
-    private var historyTextureId = 0
-    private var historyFramebufferId = 0
+    private val historyTextureIds = IntArray(HISTORY_SLOTS)
+    private val historyFramebufferIds = IntArray(HISTORY_SLOTS)
     private var analysisTextureId = 0
     private var analysisFramebufferId = 0
+    private var motionTexture1Id = 0
+    private var motionTexture2Id = 0
+    private var historyWidth = 0
+    private var historyHeight = 0
     private var program = 0
     private var surfaceTexture: SurfaceTexture? = null
     private var producerSurface: Surface? = null
     private var encoderSurface: Surface? = outputSurface
-    private var textureMatrix = FloatArray(16)
+    private val textureMatrix = FloatArray(16)
     private var maskArray = FloatArray(MAX_MASKS * 4)
     private var styleArray = IntArray(MAX_MASKS)
     private var maskCount = 0
     private var temporalEnabled = false
-    private var historyAvailable = false
-    private var previousLuma: ByteArray? = null
-    private var motionEstimate = MotionEstimate.ZERO
+
+    private var latestHistorySlot = NO_SLOT
+    private var olderHistorySlot = NO_SLOT
+    private var writeHistorySlot = 0
+    private val lumaBuffers = Array(HISTORY_SLOTS) { ByteArray(ANALYSIS_WIDTH * ANALYSIS_HEIGHT) }
+    private var latestLuma: ByteArray? = null
+    private var olderLuma: ByteArray? = null
+    private var lumaWriteSlot = 0
     private val motionEstimator = TemporalMotionEstimator()
-    private val lumaReadback = ByteBuffer.allocateDirect(ANALYSIS_WIDTH * ANALYSIS_HEIGHT * 4)
+    private val motionTexture1Pixels = ByteBuffer.allocateDirect(MotionField.VECTOR_COUNT * BYTES_PER_PIXEL)
+    private val motionTexture2Pixels = ByteBuffer.allocateDirect(MotionField.VECTOR_COUNT * BYTES_PER_PIXEL)
+    private val lumaReadback = ByteBuffer.allocateDirect(ANALYSIS_WIDTH * ANALYSIS_HEIGHT * BYTES_PER_PIXEL)
 
     @Volatile
     var inputSurface: Surface? = null
@@ -78,10 +89,12 @@ class GlMaskRenderer(
     private var maskStylesUniform = -1
     private var maskCountUniform = -1
     private var texelSizeUniform = -1
-    private var historyTextureUniform = -1
-    private var hasHistoryUniform = -1
-    private var motionUniform = -1
-    private var motionConfidenceUniform = -1
+    private var historyTexture1Uniform = -1
+    private var historyTexture2Uniform = -1
+    private var hasHistory1Uniform = -1
+    private var hasHistory2Uniform = -1
+    private var motionTexture1Uniform = -1
+    private var motionTexture2Uniform = -1
 
     init {
         setMasksInternal(masks)
@@ -176,11 +189,18 @@ class GlMaskRenderer(
         maskStylesUniform = GLES20.glGetUniformLocation(program, "uMaskStyles[0]")
         maskCountUniform = GLES20.glGetUniformLocation(program, "uMaskCount")
         texelSizeUniform = GLES20.glGetUniformLocation(program, "uTexelSize")
-        historyTextureUniform = GLES20.glGetUniformLocation(program, "uHistoryTexture")
-        hasHistoryUniform = GLES20.glGetUniformLocation(program, "uHasHistory")
-        motionUniform = GLES20.glGetUniformLocation(program, "uMotion")
-        motionConfidenceUniform = GLES20.glGetUniformLocation(program, "uMotionConfidence")
-        if (temporalEnabled) createTemporalTargets()
+        historyTexture1Uniform = GLES20.glGetUniformLocation(program, "uHistoryTexture1")
+        historyTexture2Uniform = GLES20.glGetUniformLocation(program, "uHistoryTexture2")
+        hasHistory1Uniform = GLES20.glGetUniformLocation(program, "uHasHistory1")
+        hasHistory2Uniform = GLES20.glGetUniformLocation(program, "uHasHistory2")
+        motionTexture1Uniform = GLES20.glGetUniformLocation(program, "uMotionTexture1")
+        motionTexture2Uniform = GLES20.glGetUniformLocation(program, "uMotionTexture2")
+        check(
+            historyTexture1Uniform >= 0 && historyTexture2Uniform >= 0 &&
+                hasHistory1Uniform >= 0 && hasHistory2Uniform >= 0 &&
+                motionTexture1Uniform >= 0 && motionTexture2Uniform >= 0,
+        ) { "Temporal shader uniforms are unavailable" }
+        if (temporalEnabled) createTemporalTargets()        if (temporalEnabled) createTemporalTargets()
 
         val st = SurfaceTexture(textureId)
         st.setDefaultBufferSize(inputWidth, inputHeight)
@@ -226,19 +246,24 @@ class GlMaskRenderer(
         GLES20.glUseProgram(program)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId)
-        GLES20.glUniform1i(historyTextureUniform, 1)
+        val hasLatest = useHistory && temporalEnabled && latestHistorySlot != NO_SLOT
+        val hasOlder = useHistory && temporalEnabled && olderHistorySlot != NO_SLOT
         GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
-        GLES20.glBindTexture(
-            GLES20.GL_TEXTURE_2D,
-            if (useHistory && historyAvailable) historyTextureId else 0,
-        )
-        GLES20.glUniform1i(hasHistoryUniform, if (useHistory && historyAvailable) 1 else 0)
-        GLES20.glUniform2f(
-            motionUniform,
-            motionEstimate.dx / ANALYSIS_WIDTH.toFloat(),
-            motionEstimate.dy / ANALYSIS_HEIGHT.toFloat(),
-        )
-        GLES20.glUniform1f(motionConfidenceUniform, motionEstimate.confidence)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, if (hasLatest) historyTextureIds[latestHistorySlot] else 0)
+        GLES20.glUniform1i(historyTexture1Uniform, 1)
+        GLES20.glUniform1i(hasHistory1Uniform, if (hasLatest) 1 else 0)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE2)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, if (hasOlder) historyTextureIds[olderHistorySlot] else 0)
+        GLES20.glUniform1i(historyTexture2Uniform, 2)
+        GLES20.glUniform1i(hasHistory2Uniform, if (hasOlder) 1 else 0)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glUniform1i(motionTexture1Uniform, 3)
+        GLES20.glUniform1i(motionTexture2Uniform, 4)
+        if (useHistory && temporalEnabled) uploadMotionTextures()
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE3)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, if (useHistory && temporalEnabled) motionTexture1Id else 0)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE4)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, if (useHistory && temporalEnabled) motionTexture2Id else 0)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
 
         val vertices = VERTICES.asReadOnlyBuffer()
@@ -252,13 +277,11 @@ class GlMaskRenderer(
         vertices.position(4)
         GLES20.glEnableVertexAttribArray(maskCoordAttribute)
         GLES20.glVertexAttribPointer(maskCoordAttribute, 2, GLES20.GL_FLOAT, false, stride, vertices)
-
         GLES20.glUniformMatrix4fv(textureMatrixUniform, 1, false, textureMatrix, 0)
         GLES20.glUniform4fv(maskRectsUniform, MAX_MASKS, maskArray, 0)
         GLES20.glUniform1iv(maskStylesUniform, MAX_MASKS, styleArray, 0)
         GLES20.glUniform1i(maskCountUniform, if (drawMasks) maskCount else 0)
         GLES20.glUniform2f(texelSizeUniform, 1f / max(1, inputWidth), 1f / max(1, inputHeight))
-
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
         GLES20.glDisableVertexAttribArray(positionAttribute)
         GLES20.glDisableVertexAttribArray(texCoordAttribute)
@@ -266,60 +289,50 @@ class GlMaskRenderer(
     }
 
     private fun createTemporalTargets() {
-        historyTextureId = createRgbaTexture(outputWidth, outputHeight)
-        val framebuffers = IntArray(1)
-        GLES20.glGenFramebuffers(1, framebuffers, 0)
-        historyFramebufferId = framebuffers[0]
-        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, historyFramebufferId)
-        GLES20.glFramebufferTexture2D(
-            GLES20.GL_FRAMEBUFFER,
-            GLES20.GL_COLOR_ATTACHMENT0,
-            GLES20.GL_TEXTURE_2D,
-            historyTextureId,
-            0,
-        )
-        check(
-            GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER) == GLES20.GL_FRAMEBUFFER_COMPLETE,
-        ) { "Could not create the temporal history framebuffer" }
-
+        historyWidth = max(1, (outputWidth * HISTORY_SCALE).toInt())
+        historyHeight = max(1, (outputHeight * HISTORY_SCALE).toInt())
+        GLES20.glGenTextures(HISTORY_SLOTS, historyTextureIds, 0)
+        GLES20.glGenFramebuffers(HISTORY_SLOTS, historyFramebufferIds, 0)
+        for (index in 0 until HISTORY_SLOTS) {
+            configureRgbaTexture(historyTextureIds[index], historyWidth, historyHeight)
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, historyFramebufferIds[index])
+            GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0,
+                GLES20.GL_TEXTURE_2D, historyTextureIds[index], 0)
+            check(GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER) == GLES20.GL_FRAMEBUFFER_COMPLETE) {
+                "Could not create temporal history framebuffer $index"
+            }
+        }
         analysisTextureId = createRgbaTexture(ANALYSIS_WIDTH, ANALYSIS_HEIGHT)
+        val framebuffers = IntArray(1)
         GLES20.glGenFramebuffers(1, framebuffers, 0)
         analysisFramebufferId = framebuffers[0]
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, analysisFramebufferId)
-        GLES20.glFramebufferTexture2D(
-            GLES20.GL_FRAMEBUFFER,
-            GLES20.GL_COLOR_ATTACHMENT0,
-            GLES20.GL_TEXTURE_2D,
-            analysisTextureId,
-            0,
-        )
-        check(
-            GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER) == GLES20.GL_FRAMEBUFFER_COMPLETE,
-        ) { "Could not create the motion-analysis framebuffer" }
+        GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0,
+            GLES20.GL_TEXTURE_2D, analysisTextureId, 0)
+        check(GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER) == GLES20.GL_FRAMEBUFFER_COMPLETE) {
+            "Could not create the motion-analysis framebuffer"
+        }
+        motionTexture1Id = createRgbaTexture(MotionField.GRID_COLUMNS, MotionField.GRID_ROWS)
+        motionTexture2Id = createRgbaTexture(MotionField.GRID_COLUMNS, MotionField.GRID_ROWS)
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
-        historyAvailable = false
+        clearTemporalHistory()
+    }
+
+    private fun configureRgbaTexture(textureId: Int, width: Int, height: Int) {
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureId)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, width, height, 0,
+            GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
     }
 
     private fun createRgbaTexture(width: Int, height: Int): Int {
         val textures = IntArray(1)
         GLES20.glGenTextures(1, textures, 0)
         val id = textures[0]
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id)
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
-        GLES20.glTexImage2D(
-            GLES20.GL_TEXTURE_2D,
-            0,
-            GLES20.GL_RGBA,
-            width,
-            height,
-            0,
-            GLES20.GL_RGBA,
-            GLES20.GL_UNSIGNED_BYTE,
-            null,
-        )
+        configureRgbaTexture(id, width, height)
         return id
     }
 
@@ -328,17 +341,10 @@ class GlMaskRenderer(
         GLES20.glViewport(0, 0, ANALYSIS_WIDTH, ANALYSIS_HEIGHT)
         drawCurrentTexture(drawMasks = false, useHistory = false)
         lumaReadback.position(0)
-        GLES20.glReadPixels(
-            0,
-            0,
-            ANALYSIS_WIDTH,
-            ANALYSIS_HEIGHT,
-            GLES20.GL_RGBA,
-            GLES20.GL_UNSIGNED_BYTE,
-            lumaReadback,
-        )
+        GLES20.glReadPixels(0, 0, ANALYSIS_WIDTH, ANALYSIS_HEIGHT,
+            GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, lumaReadback)
         lumaReadback.position(0)
-        val currentLuma = ByteArray(ANALYSIS_WIDTH * ANALYSIS_HEIGHT)
+        val currentLuma = lumaBuffers[lumaWriteSlot]
         for (index in currentLuma.indices) {
             val red = lumaReadback.get().toInt() and 0xFF
             val green = lumaReadback.get().toInt() and 0xFF
@@ -346,29 +352,65 @@ class GlMaskRenderer(
             lumaReadback.get()
             currentLuma[index] = ((red * 77 + green * 150 + blue * 29) shr 8).toByte()
         }
-        motionEstimate = motionEstimator.estimate(
-            previous = previousLuma,
-            current = currentLuma,
-            width = ANALYSIS_WIDTH,
-            height = ANALYSIS_HEIGHT,
+        val cutDetected = motionEstimator.isSceneCut(
+            previous = latestLuma, current = currentLuma,
+            width = ANALYSIS_WIDTH, height = ANALYSIS_HEIGHT,
         )
-        previousLuma = currentLuma
+        if (cutDetected) {
+            clearTemporalHistory()
+            olderLuma = null
+            latestLuma = null
+        }
+        val field1 = if (cutDetected) MotionField.zero() else motionEstimator.estimate(
+            previous = latestLuma, current = currentLuma,
+            width = ANALYSIS_WIDTH, height = ANALYSIS_HEIGHT,
+        )
+        val field2 = if (cutDetected) MotionField.zero() else motionEstimator.estimate(
+            previous = olderLuma, current = currentLuma,
+            width = ANALYSIS_WIDTH, height = ANALYSIS_HEIGHT,
+        )
+        field1.writeTextureBuffer(motionTexture1Pixels, MAX_MOTION_PIXELS)
+        field2.writeTextureBuffer(motionTexture2Pixels, MAX_MOTION_PIXELS)
+        if (!cutDetected) olderLuma = latestLuma
+        latestLuma = currentLuma
+        lumaWriteSlot = (lumaWriteSlot + 1) % HISTORY_SLOTS
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
         GLES20.glViewport(0, 0, outputWidth, outputHeight)
+        checkGl("local optical-flow analysis")
     }
 
     private fun copyCurrentToHistory() {
-        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, historyFramebufferId)
-        GLES20.glViewport(0, 0, outputWidth, outputHeight)
-        // Avoid a feedback loop: the history texture is the render target here.
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        val targetSlot = writeHistorySlot
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, historyFramebufferIds[targetSlot])
+        GLES20.glViewport(0, 0, historyWidth, historyHeight)
         drawCurrentTexture(drawMasks = false, useHistory = false)
         checkGl("temporal history copy")
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
         GLES20.glViewport(0, 0, outputWidth, outputHeight)
-        historyAvailable = true
+        olderHistorySlot = latestHistorySlot
+        latestHistorySlot = targetSlot
+        writeHistorySlot = (writeHistorySlot + 1) % HISTORY_SLOTS
+    }
+
+    private fun clearTemporalHistory() {
+        latestHistorySlot = NO_SLOT
+        olderHistorySlot = NO_SLOT
+        MotionField.zero().writeTextureBuffer(motionTexture1Pixels, MAX_MOTION_PIXELS)
+        MotionField.zero().writeTextureBuffer(motionTexture2Pixels, MAX_MOTION_PIXELS)
+    }
+
+    private fun uploadMotionTextures() {
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE3)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, motionTexture1Id)
+        GLES20.glTexSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0,
+            MotionField.GRID_COLUMNS, MotionField.GRID_ROWS,
+            GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, motionTexture1Pixels)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE4)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, motionTexture2Id)
+        GLES20.glTexSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0,
+            MotionField.GRID_COLUMNS, MotionField.GRID_ROWS,
+            GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, motionTexture2Pixels)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
     }
 
     private fun setMasksInternal(masks: List<MaskRegion>) {
@@ -450,9 +492,9 @@ class GlMaskRenderer(
                 surfaceTexture?.release()
                 surfaceTexture = null
                 inputSurface = null
-                val textureIds = intArrayOf(textureId, historyTextureId, analysisTextureId)
+                val textureIds = intArrayOf(textureId, analysisTextureId, motionTexture1Id, motionTexture2Id) + historyTextureIds
                 GLES20.glDeleteTextures(textureIds.size, textureIds, 0)
-                val framebufferIds = intArrayOf(historyFramebufferId, analysisFramebufferId)
+                val framebufferIds = historyFramebufferIds + intArrayOf(analysisFramebufferId)
                 GLES20.glDeleteFramebuffers(framebufferIds.size, framebufferIds, 0)
                 if (program != 0) GLES20.glDeleteProgram(program)
                 if (display != EGL14.EGL_NO_DISPLAY && context != EGL14.EGL_NO_CONTEXT) {
@@ -481,8 +523,13 @@ class GlMaskRenderer(
         private const val INIT_TIMEOUT_SECONDS = 8L
         private const val FLOAT_BYTES = 4
         private const val FLOATS_PER_VERTEX = 6
-        private const val ANALYSIS_WIDTH = 32
-        private const val ANALYSIS_HEIGHT = 18
+        private const val ANALYSIS_WIDTH = 64
+        private const val ANALYSIS_HEIGHT = 36
+        private const val HISTORY_SLOTS = 3
+        private const val NO_SLOT = -1
+        private const val HISTORY_SCALE = 0.70f
+        private const val BYTES_PER_PIXEL = 4
+        private const val MAX_MOTION_PIXELS = 6f
 
         private val VERTICES: FloatBuffer = ByteBuffer.allocateDirect(4 * FLOATS_PER_VERTEX * FLOAT_BYTES)
             .order(ByteOrder.nativeOrder())
@@ -521,10 +568,12 @@ class GlMaskRenderer(
             uniform int uMaskStyles[8];
             uniform int uMaskCount;
             uniform vec2 uTexelSize;
-            uniform sampler2D uHistoryTexture;
-            uniform int uHasHistory;
-            uniform vec2 uMotion;
-            uniform float uMotionConfidence;
+            uniform sampler2D uHistoryTexture1;
+            uniform sampler2D uHistoryTexture2;
+            uniform int uHasHistory1;
+            uniform int uHasHistory2;
+            uniform sampler2D uMotionTexture1;
+            uniform sampler2D uMotionTexture2;
             varying vec2 vTexCoord;
             varying vec2 vMaskCoord;
 
@@ -552,6 +601,66 @@ class GlMaskRenderer(
                 return mix((horizontal + vertical) * 0.25, blurredSample(uv), 0.25);
             }
 
+            vec3 localMotion1(vec2 coordinate) {
+                vec2 flowUv = vec2((coordinate.x * 7.0 + 0.5) / 8.0,
+                                   ((1.0 - coordinate.y) * 4.0 + 0.5) / 5.0);
+                vec4 encoded = texture2D(uMotionTexture1, flowUv);
+                vec2 flow = (encoded.rg * 2.0 - 1.0) * vec2(6.0 / 64.0, 6.0 / 36.0);
+                return vec3(flow, encoded.b);
+            }
+
+            vec3 localMotion2(vec2 coordinate) {
+                vec2 flowUv = vec2((coordinate.x * 7.0 + 0.5) / 8.0,
+                                   ((1.0 - coordinate.y) * 4.0 + 0.5) / 5.0);
+                vec4 encoded = texture2D(uMotionTexture2, flowUv);
+                vec2 flow = (encoded.rg * 2.0 - 1.0) * vec2(6.0 / 64.0, 6.0 / 36.0);
+                return vec3(flow, encoded.b);
+            }
+
+            bool insideAnyMask(vec2 coordinate) {
+                for (int i = 0; i < 8; i++) {
+                    if (i >= uMaskCount) break;
+                    vec4 rect = uMaskRects[i];
+                    if (coordinate.x >= rect.x && coordinate.x <= rect.z &&
+                        coordinate.y >= rect.y && coordinate.y <= rect.w) return true;
+                }
+                return false;
+            }
+
+            bool validHistoryCoordinate(vec2 coordinate) {
+                return coordinate.x >= 0.0 && coordinate.x <= 1.0 &&
+                       coordinate.y >= 0.0 && coordinate.y <= 1.0 &&
+                       !insideAnyMask(coordinate);
+            }
+
+            vec4 temporalRestore(vec2 uv, vec4 rect) {
+                vec3 flow1 = localMotion1(vMaskCoord);
+                vec3 flow2 = localMotion2(vMaskCoord);
+                vec2 previousCoord1 = vMaskCoord - flow1.xy;
+                vec2 previousCoord2 = vMaskCoord - flow2.xy;
+                bool valid1 = uHasHistory1 == 1 && flow1.z >= 0.22 &&
+                              validHistoryCoordinate(previousCoord1);
+                bool valid2 = uHasHistory2 == 1 && flow2.z >= 0.28 &&
+                              validHistoryCoordinate(previousCoord2);
+                vec4 sample1 = valid1
+                    ? texture2D(uHistoryTexture1, vec2(previousCoord1.x, 1.0 - previousCoord1.y))
+                    : vec4(0.0);
+                vec4 sample2 = valid2
+                    ? texture2D(uHistoryTexture2, vec2(previousCoord2.x, 1.0 - previousCoord2.y))
+                    : vec4(0.0);
+
+                if (valid1 && valid2) {
+                    float disagreement = distance(sample1.rgb, sample2.rgb);
+                    if (disagreement <= 0.18) {
+                        return mix(sample2, sample1, 0.72);
+                    }
+                    return flow1.z >= flow2.z * 0.82 ? sample1 : sample2;
+                }
+                if (valid1) return sample1;
+                if (valid2) return sample2;
+                return edgeRestore(uv, rect);
+            }
+
             void main() {
                 vec4 color = texture2D(sTexture, vTexCoord);
                 for (int i = 0; i < 8; i++) {
@@ -565,24 +674,7 @@ class GlMaskRenderer(
                         } else if (uMaskStyles[i] == 2) {
                             color = edgeRestore(vTexCoord, rect);
                         } else if (uMaskStyles[i] == 3) {
-                            vec2 previousMaskCoord = vMaskCoord - uMotion;
-                            vec2 historyUv = clamp(vTexCoord - uMotion, vec2(0.0), vec2(1.0));
-                            bool previousFrameCovered = false;
-                            for (int j = 0; j < 8; j++) {
-                                if (j >= uMaskCount) break;
-                                vec4 previousRect = uMaskRects[j];
-                                bool covered = previousMaskCoord.x >= previousRect.x &&
-                                               previousMaskCoord.x <= previousRect.z &&
-                                               previousMaskCoord.y >= previousRect.y &&
-                                               previousMaskCoord.y <= previousRect.w;
-                                if (covered) previousFrameCovered = true;
-                            }
-                            bool canUseHistory = uHasHistory == 1 &&
-                                                 uMotionConfidence >= 0.20 &&
-                                                 !previousFrameCovered;
-                            color = canUseHistory
-                                ? texture2D(uHistoryTexture, historyUv)
-                                : edgeRestore(vTexCoord, rect);
+                            color = temporalRestore(vTexCoord, rect);
                         } else {
                             color = blurredSample(vTexCoord);
                         }

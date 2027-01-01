@@ -4,7 +4,17 @@
 
 CleanHUD is an Android companion recorder for mobile games and ports whose virtual controls are drawn directly into the game image. Players continue using the controls normally; CleanHUD processes the captured video instead of changing game input.
 
-> **Current status — 0.3.0 development:** a first temporal reconstruction prototype, audio-track passthrough and per-resolution/per-orientation game-profile variants have been added to source. Compilation and physical-device validation are pending.
+> **Current status — 0.4.0 development:** sparse local optical flow, a bounded two-previous-frame restoration window, scene-cut/overlap guards and original/result preview have been added to source. Android compilation and physical-device validation are pending.
+
+## 0.4.0 — Local Optical Flow & Multi-frame Restoration
+
+- Local motion field: an 8×5 grid independently matches 5×5 grayscale patches in a 64×36 analysis image, with bounded ±6-pixel search and per-block confidence.
+- Two previous-frame candidates: local motion is estimated independently against the newest and second-newest frame. The shader interpolates vectors and can follow different motion in separate image regions.
+- Occlusion and scene protection: projected samples inside a configured HUD mask or outside the image are rejected; a hard-cut luma heuristic resets temporal history; inconsistent history candidates are not blindly blended.
+- Bounded GPU history: three rotating 70%-scale RGBA textures hold the current frame and two previous frames. At 1920×1080 output, their combined pixel allocation is approximately 11.6 MiB before driver overhead.
+- Safe fallback: when motion confidence or historical visibility is insufficient, the shader falls back to edge-guided fill.
+- Comparison preview: after export, switch between the original selected video and the CleanHUD result in the processing screen.
+- Honest limits: this is sparse local block-matched optical flow, not dense per-pixel flow or learned inpainting. Fast motion, severe occlusion, repeated textures and complex parallax still need real-device testing.
 
 ## 0.3.0 — Temporal HUD Reconstruction & Audio Preservation
 
